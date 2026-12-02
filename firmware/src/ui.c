@@ -1182,7 +1182,15 @@ UI_SMALL static int preset_go_to(track_t *t, uint32_t n)
     total = NBANK + up_count();
     if (n >= total)
         return 1;
-    e = base_at(n, &k);                              /* (2.7: the list without the favourites: PC n as before) */
+    /* (Magitrac build) the factory sounds in their list order, then the user presets in slot order: unlike the
+     * PRESETS list, a saved copy doesn't sit next to its original, so saving one never moves a factory sound's number */
+    if (n < NBANK) {
+        e = BANK[n].e;
+        k = bank_pi[n] == 0xFF ? 0u : bank_pi[n];
+    } else {
+        e = NENGINES;
+        k = up_nth(n - NBANK);
+    }
     if (e == NENGINES)
         return up_load_to(t, k);
     if (e != t->eng_req)
@@ -1200,7 +1208,7 @@ UI_SMALL static void pc_poll(void)
     uint32_t i;
     for (i = 0; i < NTRK; i++) {
         uint32_t r = pc_req[i], n;
-        char b[12];
+        char b[16];
         if (!r)
             continue;
         pc_req[i] = 0;

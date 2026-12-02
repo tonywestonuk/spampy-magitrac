@@ -339,7 +339,7 @@ def main():
         # Every delivery must carry a new OTA identity.  The FM-1 rejects an
         # update whose identity equals the firmware already installed, even
         # when its version text and payload are newer.
-        PRODUCT = "FM-1_080"
+        PRODUCT = os.environ.get("SPAMPY_PRODUCT", "FM-1_080")   # Magitrac builds: FM-1_981, 982, ...
         # The suffix distinguishes the downloaded test file only.  Keeping it
         # out of ABOUT prevents a long string from overflowing the FM-1 LCD.
         VERSION = "SPAMPY " + m.group(1) + "." + m.group(2)

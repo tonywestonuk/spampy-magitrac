@@ -58,7 +58,15 @@ static volatile uint16_t step_in_q[STEP_IN_Q];
 static volatile uint32_t step_in_w;
 static volatile uint8_t step_in_lost;
 static uint32_t step_in_r;
-static volatile uint8_t pc_req[NTRK];          /* (2.6) a MIDI Program Change for the track: number + 1 (ui.c pc_poll) */
+static volatile uint16_t pc_req[NTRK];         /* (2.6) a MIDI Program Change for the track: number + 1 (ui.c pc_poll) */
+/* Bank select (Magitrac build): per channel, CC 0 and CC 32 as they last came. A Program Change picks sound
+ * bank * 128 + program, the bank being CC 0 + CC 32, so gear that sends either one (Magitrac sends CC 32) reaches
+ * the sounds past 127 */
+static uint8_t ch_bank_msb[16], ch_bank_lsb[16];
+static uint32_t pc_number(uint32_t ch, uint32_t prog)
+{
+    return ((uint32_t)ch_bank_msb[ch & 15u] + ch_bank_lsb[ch & 15u]) * 128u + prog;
+}
 static void step_in_push(uint32_t ev)
 {
     if (step_in_w - step_in_r >= STEP_IN_Q) {
@@ -3134,6 +3142,10 @@ static void events_block(uint32_t n)
             mclk_event((pkt >> 8) & 0xFFu, ((pkt >> 4) & 15u) ? 2u : 1u);
             continue;
         }
+        if (st == 0xB0u && (d1 == 0u || d1 == 32u)) { /* bank select (Magitrac build): kept for the next Program Change */
+            (d1 ? ch_bank_lsb : ch_bank_msb)[ch] = (uint8_t)d2;
+            continue;
+        }
         if (song.g[G_RMCH] && ch == (uint32_t)song.g[G_RMCH] - 1u && st == 0xB0u && d1 >= REMOTE_CC0 &&
             d1 < REMOTE_CC0 + 14u) {                  /* 2.7: REMOTE (GLO > MIDI 3): the buttons over MIDI */
             remote_cc(d1 - REMOTE_CC0, d2);
@@ -3167,7 +3179,7 @@ static void events_block(uint32_t n)
                 continue;
             }
             if (st == 0xC0u) {                        /* Program Change (2.6): the selected track's sound */
-                pc_req[song.sel % NTRK] = (uint8_t)(d1 + 1u);
+                pc_req[song.sel % NTRK] = (uint16_t)(pc_number(ch, d1) + 1u);
                 continue;
             }
             if (st != 0x90u && st != 0x80u)
@@ -3193,7 +3205,7 @@ static void events_block(uint32_t n)
             if (st == 0xC0u) {                            /* Program Change (2.6): the sound of the track its channel
                                                            * plays (IN = CLOCK, OTHER = OFF and nobody's channel: none) */
                 if (!song.g[G_ROUTE] && (t = midi_track(ch)) != 0)
-                    pc_req[trk_index(t) % NTRK] = (uint8_t)(d1 + 1u);
+                    pc_req[trk_index(t) % NTRK] = (uint16_t)(pc_number(ch, d1) + 1u);
                 continue;
             }
             if (st == 0xE0u) {                            /* pitch bend (2.6): the track its channel plays (IN = CLOCK:
