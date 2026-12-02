@@ -290,6 +290,22 @@ UI_SMALL static void loop_pos(const track_t *t, char *b)
     b[k + 2] = 0;
 }
 
+UI_SMALL static int32_t batt_level(void);
+UI_SMALL static int32_t batt_shown(void);
+/* (Magitrac build) draw_head's 3-bar battery at double size, in the tracks header's corner where the selected
+ * track and its step length were: the sequencing is Magitrac's, the battery is what's worth seeing on stage */
+UI_SMALL static void te_battery(int32_t bx, int32_t y)
+{
+    int32_t lvl = batt_shown(), k;
+    cv_rect(bx, y, 34, 2, C_GRAY);
+    cv_rect(bx, y + 16, 34, 2, C_GRAY);
+    cv_rect(bx, y, 2, 18, C_GRAY);
+    cv_rect(bx + 32, y, 2, 18, C_GRAY);
+    cv_rect(bx + 34, y + 4, 4, 10, C_GRAY);
+    for (k = 0; k < lvl; k++)
+        cv_rect(bx + 4 + k * 10, y + 4, 6, 10, lvl == 1 && batt_level() <= 1 ? C_WHITE : C_HI);
+}
+
 /* the header of the live screens: BPM, transport, the loop position, the beat lights, REC */
 UI_SMALL 
 static void te_header(const char *title, uint16_t tc, uint32_t *cache)
@@ -300,21 +316,18 @@ static void te_header(const char *title, uint16_t tc, uint32_t *cache)
                                (playing ? beat * 131u + TSEL->seq_idx * 7919u : 0u) + (uint32_t)song.g[G_CLOCK] * 77u +
                                arrangement_enabled * 5u + (ui.bpm_t != 0) * 104729u + song.solo * 37u, title);
     if (str_eq(title, "tracks"))
-        sig = sig * 31u + song.sel * 17u + (uint32_t)TSEL->p[P_SDIV] * 131u;
+        sig = sig * 31u + (uint32_t)batt_shown() * 7777u + (usb.config && !usb.suspended) * 99991u;
     sig = sig * 31u + tc;
     if (!ui.force && sig == *cache)
         return;
     *cache = sig;
     cv_begin(240, 40, C_BLACK);
     if (str_eq(title, "tracks")) {
-        static const char *const divs[NDIV_STEP] = {"4", "8", "16", "32", "8T", "16T", "2", "BAR", "2BAR"};
         fmt_int(b, song.g[G_BPM]);
         cv_text(4, 4, &FONT_L, b, ui.bpm_t ? C_WHITE : TE_G4);
         cv_text(56, 14, &FONT_TINY, "BPM", RGB(255, 238, 0));
         cv_text(120, 4, &FONT_L, playing ? "PLAY" : "STOP", playing ? RGB(0, 220, 232) : RGB(255, 73, 215));
-        b[0] = 'T'; b[1] = (char)('1' + song.sel); b[2] = '/';
-        str_cpy(b + 3, divs[(uint32_t)clamp(TSEL->p[P_SDIV], 0, NDIV_STEP - 1)], sizeof b - 3u);
-        cv_text(240 - text_w(&FONT_TINY, b) - 4, 8, &FONT_TINY, b, C_WHITE);
+        te_battery(198, 11);                            /* (PLAY / STOP end at x 184) */
         cv_rect(0, 39, 240, 1, TE_G1);
         cv_blit(0, 0);
         return;
