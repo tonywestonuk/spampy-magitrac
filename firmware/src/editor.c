@@ -1190,7 +1190,18 @@ UI_SMALL static void ed_service(void)
     const uint8_t *p;
     uint32_t n;
     ed_sync();                                             /* v2 pushes (while watched) */
-    if (!ota_frame_get(&p, &n) || n < 4u || p[0] != ED_HDR0 || p[1] != ED_HDR1 || p[2] != ED_HDR2)
+    if (!ota_frame_get(&p, &n))
+        return;
+    if (n >= 4u && p[0] == 0x7Du && p[1] == 0x4Du && p[2] == 0x47u) {   /* (Magitrac build) the MIDI setup, ui.c */
+        uint8_t f[16];
+        uint32_t k = n - 3u > sizeof f ? sizeof f : n - 3u, i;
+        for (i = 0; i < k; i++)
+            f[i] = p[3u + i];
+        ota_frame_done();
+        mg_apply(f, k);
+        return;
+    }
+    if (n < 4u || p[0] != ED_HDR0 || p[1] != ED_HDR1 || p[2] != ED_HDR2)
         return;
     ed_w.last_ms = fm1_ms;                                 /* any request keeps WATCH alive */
     if (p[3] >= ED_SMP_BEGIN) {                            /* large frames: handled in place, then freed */

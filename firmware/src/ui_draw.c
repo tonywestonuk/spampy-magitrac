@@ -1896,6 +1896,11 @@ static void blocks_draw(void){uint32_t pass,x,y,i,now=fm1_ms;blocks_tick();if(bl
 
 
 /* ------------------------------------------------ SYNTH BUBBLES --- */
+#ifndef SPAMPY_BUBBLES
+#define SPAMPY_BUBBLES 0   /* (Magitrac build) Neon Bubbles left out: the flash is full, and its 2 KB and more
+                            * hold the Magitrac MIDI additions (bank select, the MIDI setup SysEx) */
+#endif
+#if SPAMPY_BUBBLES
 #define BU_N 72u
 static uint8_t bu_active,bu_run,bu_pause,bu_over,bu_flying,bu_color,bu_next,bu_level,bu_misses,bu_round_id,bu_bonus_ready;
 static uint8_t bu_cells[BU_N],bu_marks[BU_N],bu_queue[BU_N];
@@ -1920,6 +1925,10 @@ static uint16_t bu_palette(uint8_t c){return c==1?RGB(0,225,245):c==2?RGB(255,35
 static void bu_ball(int x,int y,uint8_t c){uint16_t z=bu_palette(c);if(c==5u){cv_rect(x-7,y-10,15,21,RGB(255,224,95));cv_rect(x-10,y-7,21,15,RGB(255,224,95));}cv_rect(x-6,y-9,13,19,z);cv_rect(x-9,y-6,19,13,z);cv_rect(x-5,y-6,5,3,C_WHITE);cv_rect(x+3,y+5,3,2,RGB(60,20,100));}
 static void bu_skyline(void){static const uint8_t h[12]={18,31,23,42,27,35,20,46,29,38,24,33};uint32_t i;for(i=0;i<12;i++){int x=(int)i*21-4,y=166-(int)h[i];cv_rect(x,y,19,h[i],RGB(15,5,54));cv_rect(x,y,19,2,RGB(255,54,190));cv_rect(x+4,y+7,3,7,RGB(0,220,235));cv_rect(x+11,y+13,3,5,RGB(255,224,95));}}
 static void bubbles_draw(void){uint32_t p,i,now=fm1_ms;bu_tick();if(!ui.force&&now-bu_draw_at<40u)return;bu_draw_at=now;for(p=0;p<2;p++){cv_begin(240,120,RGB(4,2,29));cv_oy=p?-120:0;cv_rect(0,0,240,240,RGB(4,2,29));bu_skyline();for(i=0;i<7;i++){int x=(int)i*40;cv_line(120,165,x,239,RGB(115,10,135));}for(i=0;i<5;i++)cv_line(0,169+(int)i*(int)i*4,239,169+(int)i*(int)i*4,RGB(80,12,120));cv_rect(0,0,240,29,RGB(10,3,35));cv_text(4,2,&FONT_S,"NEON BUBBLES",RGB(255,54,190));{char q[12];fmt_int(q,(int32_t)bu_score);cv_text(164,5,&FONT_TINY,"SCORE",RGB(0,220,235));cv_text(209,5,&FONT_TINY,q,C_WHITE);}cv_rect(0,28,240,2,RGB(0,220,235));for(i=0;i<BU_N;i++)if(bu_cells[i])bu_ball(bu_cx(i),bu_cy(i),bu_cells[i]);if(!bu_flying){int cx=120+bu_aim*3;cv_line2(120,218,cx,192,RGB(255,228,35));cv_line(120,215,cx,189,RGB(255,228,35));cv_line(120,221,cx,195,RGB(255,228,35));}cv_rect(104,222,32,6,RGB(0,220,235));bu_ball(bu_flying?bu_x:120,bu_flying?bu_y:214,bu_color);cv_text(6,218,&FONT_TINY,"NEXT",RGB(0,220,235));bu_ball(56,221,bu_next);if(bu_next==5u)cv_text(70,218,&FONT_TINY,"BOMB",RGB(75,244,196));if(!bu_run||bu_over||bu_pause){cv_rect(25,106,190,50,RGB(10,3,38));cv_rect(25,106,190,2,RGB(255,54,190));cv_text(bu_pause?(240-text_w(&FONT_S,"PAUSED"))/2:55,114,&FONT_S,bu_over?"GAME OVER":bu_pause?"PAUSED":"NEON BUBBLES",C_WHITE);cv_text(bu_pause?(240-text_w(&FONT_TINY,"PLAY TO RESUME"))/2:48,138,&FONT_TINY,bu_pause?"PLAY TO RESUME":"PLAY START REC FIRE",RGB(0,220,235));}cv_blit(0,p*120u);}cv_oy=0;}
+#else
+static uint8_t bu_active;                              /* (never set: Bubbles is out) */
+uint32_t bubbles_game_is_active(void){return neon_game_suppress_keys;}
+#endif
 
 /* ------------------------------------------------------ NEON PANG --- */
 #define PANG_BALLS 7u
@@ -1972,7 +1981,9 @@ UI_SMALL static void ui_draw(void)
         ui.force = 0;
         return;
     }
+#if SPAMPY_BUBBLES
     if (bu_active) { if(!bu_run&&!bu_over)arcade_start_screen("NEON BUBBLES",53,"AIM  FIRE  MATCH THREE",3,&bu_level_sel); else bubbles_draw(); ui.force=0; return; }
+#endif
     if (pang_active) { if(!pang_run&&!pang_over)arcade_start_screen("NEON PANG",70,"KEYS MOVE  HARPOON",4,&pang_level_sel); else pang_draw(); ui.force=0; return; }
     if (blocks_active) {
         if(!blocks_run)arcade_start_screen("NEON BLOCKS",58,"MOVE  SWAP  ROTATE",2,&blocks_level_sel); else blocks_draw();

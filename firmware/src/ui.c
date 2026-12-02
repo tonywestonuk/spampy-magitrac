@@ -1229,6 +1229,43 @@ UI_SMALL static void pc_poll(void)
         ui.force = 1;
     }
 }
+/* (Magitrac build) the MIDI setup over MIDI: SysEx F0 7D 4D 47 01 CH1 CH2 CH3 CH4 CH5 OTHER IN F7, from the jack
+ * (midi_uart.c) or USB (editor.c). CH1-CH4 the synth tracks' channels and CH5 the drum track's (0 OFF, 1-16), OTHER
+ * 0 SEL / 1 OFF, IN as GLO > MIDI 2 (0 NOTES, 1 CLOCK, 2-17 CH 1-16); 127 (or any other value past the range) leaves
+ * that one as it is, and a shorter message the ones after it. As if turned on the panel: kept with the settings when
+ * they change (project.c), and the screen says so */
+UI_SMALL static void mg_apply(const uint8_t *b, uint32_t n)
+{
+    static const uint8_t G[7] = {G_CH1, G_CH2, G_CH3, G_CH4, G_DRCH, G_CHOTH, G_ROUTE};
+    static const uint8_t MAX[7] = {16, 16, 16, 16, 16, 1, 17};
+    uint32_t i, changed = 0;
+    if (n < 1u || b[0] != 1u)
+        return;
+    for (i = 0; i < 7u && i + 1u < n; i++) {
+        uint32_t v = b[i + 1u];
+        if (v > MAX[i] || (int32_t)v == song.g[G[i]])
+            continue;
+        song.g[G[i]] = (int16_t)v;
+        changed = 1;
+    }
+    if (changed) {
+        ui_message("MIDI SET BY MAGITRAC");
+        ui.force = 1;
+    }
+}
+UI_SMALL static void mg_poll(void)
+{
+#if FELUCCA_UART
+    uint8_t b[MG_RX];
+    uint32_t n = mg_rx_n, i;
+    if (!n)
+        return;
+    for (i = 0; i < n && i < MG_RX; i++)
+        b[i] = mg_rx[i];
+    mg_rx_n = 0;
+    mg_apply(b, i);
+#endif
+}
 UI_SMALL static void preset_go(uint32_t n)                    /* load list index n into the selected track */
 {
     uint32_t k, e = preset_at(n, &k), b[FAV_N];

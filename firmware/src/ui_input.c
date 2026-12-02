@@ -1131,7 +1131,9 @@ UI_SMALL static void ui_input(void)
         return;
     }
     neon_combo_latched = 0;
+#if SPAMPY_BUBBLES
     if ((combo_held & (1u << panel.btn[B_HOME])) && (combo_held & (1u << panel.btn[B_ARP]))) { if (!bu_active) { home_eat=1; bubbles_start(); } neon_combo_latched=1; return; }
+#endif
     if ((combo_held & (1u << panel.btn[B_HOME])) && (combo_held & (1u << panel.btn[B_SAVE]))) { if (!pang_active) { home_eat=1; pang_start(); } neon_combo_latched=1; return; }
     if ((combo_held & (1u << panel.btn[B_HOME])) && (combo_held & (1u << panel.btn[B_SEQ]))) {
         if (!neon_combo_latched && !blocks_active) {
@@ -1153,7 +1155,9 @@ UI_SMALL static void ui_input(void)
     int32_t s;
     int layered;
     enc_hold = 0;                                       /* (panel.c: every knob readable again this pass) */
+#if SPAMPY_BUBBLES
     if (bu_active) { bu_input(pressed, notes); return; }
+#endif
     if (pang_active) { pang_input(pressed, notes); return; }
     if (blocks_active) { blocks_input(pressed, notes); return; }
     if (neon_game_active) { neon_game_input(pressed, notes); return; }
@@ -1162,6 +1166,7 @@ UI_SMALL static void ui_input(void)
         ui_input_ms = fm1_ms;
     remote_poll();                                      /* (2.7) the buttons over MIDI */
     pc_poll();                                          /* MIDI Program Change: a sound (2.6, ui.c) */
+    mg_poll();                                          /* (Magitrac build) the MIDI setup SysEx from the jack */
     midi_chan_fix();                                    /* GLO > MIDI: no channel on two tracks (2.6, ui.c) */
     fm6_poll();                                         /* FM6: PTCH turned -> its patch */
     ml_poll();                                          /* MIDI LEARN: a CC came for the picked parameter (2.6) */

@@ -37,6 +37,26 @@ static uint32_t um_len(uint32_t s)                 /* data bytes of a channel st
     return (s & 0xE0u) == 0xC0u ? 1u : 2u;         /* Cx Dx: 1, else 2 */
 }
 
+/* (Magitrac build) the one SysEx taken from the jack: F0 7D 4D 47 ... F7, the MIDI setup (ui.c mg_apply). The bytes
+ * after its header wait in mg_rx for the main loop; while one waits (mg_rx_n != 0) another is dropped */
+#define MG_RX 16u
+static volatile uint8_t mg_rx[MG_RX];
+static volatile uint8_t mg_rx_n;
+static uint8_t um_sx[3u + MG_RX];
+static uint32_t um_sx_n;
+
+static void um_sysex_end(void)
+{
+    uint32_t i;
+    if (um_sx_n < 4u || um_sx_n > sizeof um_sx || um_sx[0] != 0x7Du || um_sx[1] != 0x4Du || um_sx[2] != 0x47u ||
+        mg_rx_n)
+        return;
+    for (i = 3; i < um_sx_n; i++)
+        mg_rx[i - 3u] = um_sx[i];
+    RING_PUBLISH();
+    mg_rx_n = (uint8_t)(um_sx_n - 3u);
+}
+
 static void um_byte(uint32_t b)
 {
     if (b >= 0xF8u) {                              /* realtime: the state is kept; clock and transport */
@@ -48,13 +68,23 @@ static void um_byte(uint32_t b)
         return;
     }
     if (b & 0x80u) {
+        if (b == 0xF7u && um.sysex)
+            um_sysex_end();
         um.sysex = b == 0xF0u;
+        um_sx_n = 0;
         um.st = b < 0xF0u ? (uint8_t)b : 0;        /* system common/SysEx cancel running status */
         um.need = (uint8_t)um_len(b);
         um.got = 0;
         return;
     }
-    if (um.sysex || !um.st)
+    if (um.sysex) {
+        if (um_sx_n < sizeof um_sx)
+            um_sx[um_sx_n] = (uint8_t)b;
+        if (um_sx_n <= sizeof um_sx)                  /* (one past: too long, not ours) */
+            um_sx_n++;
+        return;
+    }
+    if (!um.st)
         return;
     if (um.need == 2u && !um.got) {
         um.d0 = (uint8_t)b;
