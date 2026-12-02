@@ -329,8 +329,8 @@ UI_SMALL static void te_battery(int32_t bx, int32_t y)
         fmt_int(b, pct);
         str_cpy(b + str_len(b), "%", sizeof b - str_len(b));
     }
-    if (b[0])                                           /* right-aligned to the icon, FONT_S on FONT_L's baseline */
-        cv_text(bx - 4 - text_w(&FONT_S, b), y - 1, &FONT_S, b, host ? RGB(0, 220, 232) : C_WHITE);
+    if (b[0])                                           /* right-aligned to the icon, as big as the BPM */
+        cv_text(bx - 6 - text_w(&FONT_L, b), 4, &FONT_L, b, host ? RGB(0, 220, 232) : C_WHITE);
 }
 
 /* the header of the live screens: BPM, transport, the loop position, the beat lights, REC */
@@ -354,8 +354,7 @@ static void te_header(const char *title, uint16_t tc, uint32_t *cache)
         fmt_int(b, song.g[G_BPM]);
         cv_text(4, 4, &FONT_L, b, ui.bpm_t ? C_WHITE : TE_G4);
         cv_text(56, 14, &FONT_TINY, "BPM", RGB(255, 238, 0));
-        cv_text(84, 4, &FONT_L, playing ? "PLAY" : "STOP", playing ? RGB(0, 220, 232) : RGB(255, 73, 215));
-        te_battery(200, 11);                            /* (PLAY / STOP end at x 148, "100%" starts there) */
+        te_battery(200, 11);                            /* (no PLAY / STOP: the FM-1's play button flashes) */
         cv_rect(0, 39, 240, 1, TE_G1);
         cv_blit(0, 0);
         return;
