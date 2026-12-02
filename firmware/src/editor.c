@@ -1198,6 +1198,12 @@ UI_SMALL static void ed_service(void)
         for (i = 0; i < k; i++)
             f[i] = p[3u + i];
         ota_frame_done();
+        if (k && f[0] == 2u) {                             /* battery query: the raw reading back, to calibrate batt_pct */
+            uint8_t r[8] = {0xF0, 0x7D, 0x4D, 0x47, 0x02, (uint8_t)(song.batt_raw & 127),
+                            (uint8_t)((song.batt_raw >> 7) & 127), 0xF7};
+            ota_wire_send(r, sizeof r);
+            return;
+        }
         mg_apply(f, k);
         return;
     }

@@ -294,9 +294,27 @@ UI_SMALL static int32_t batt_level(void);
 UI_SMALL static int32_t batt_shown(void);
 /* (Magitrac build) draw_head's 3-bar battery at double size, in the tracks header's corner where the selected
  * track and its step length were: the sequencing is Magitrac's, the battery is what's worth seeing on stage */
+/* (Magitrac build) the charge as a percentage, from the battery's voltage (the FM-1 has no fuel gauge).  ADC ch3
+ * taken as half the cell against 3.3 V, 6.45 mV a count (the bars' 531 / 561 / 591 are then 3.43 / 3.62 / 3.81 V:
+ * round numbers, so likely right; the USB query F0 7D 4D 47 02 F7 returns the raw reading to check it), through a
+ * Li-ion resting-voltage curve, in 5 % steps.  -1 before the first reading */
+#define MG_BATT_FS_MV 6600
+UI_SMALL static int32_t batt_pct(void)
+{
+    static const uint16_t MV[11] = {3400, 3680, 3740, 3770, 3790, 3820, 3870, 3920, 3980, 4060, 4200};   /* 0, 10 .. 100 % */
+    int32_t mv = song.batt_raw * MG_BATT_FS_MV / 1023, i;
+    if (song.batt_raw <= 0)
+        return -1;
+    for (i = 0; i < 11; i++)
+        if (mv < MV[i])
+            return i ? ((i - 1) * 10 + (mv - MV[i - 1]) * 10 / (MV[i] - MV[i - 1]) + 2) / 5 * 5 : 0;
+    return 100;
+}
 UI_SMALL static void te_battery(int32_t bx, int32_t y)
 {
-    int32_t lvl = batt_shown(), k;
+    int32_t lvl = batt_shown(), k, pct = batt_pct();
+    int host = usb.config && !usb.suspended;            /* charging from a computer: the cell reads high */
+    char b[8];
     cv_rect(bx, y, 34, 2, C_GRAY);
     cv_rect(bx, y + 16, 34, 2, C_GRAY);
     cv_rect(bx, y, 2, 18, C_GRAY);
@@ -304,6 +322,15 @@ UI_SMALL static void te_battery(int32_t bx, int32_t y)
     cv_rect(bx + 34, y + 4, 4, 10, C_GRAY);
     for (k = 0; k < lvl; k++)
         cv_rect(bx + 4 + k * 10, y + 4, 6, 10, lvl == 1 && batt_level() <= 1 ? C_WHITE : C_HI);
+    b[0] = 0;
+    if (host)
+        str_cpy(b, "USB", sizeof b);
+    else if (pct >= 0) {
+        fmt_int(b, pct);
+        str_cpy(b + str_len(b), "%", sizeof b - str_len(b));
+    }
+    if (b[0])                                           /* right-aligned to the icon, FONT_S on FONT_L's baseline */
+        cv_text(bx - 4 - text_w(&FONT_S, b), y - 1, &FONT_S, b, host ? RGB(0, 220, 232) : C_WHITE);
 }
 
 /* the header of the live screens: BPM, transport, the loop position, the beat lights, REC */
@@ -316,7 +343,8 @@ static void te_header(const char *title, uint16_t tc, uint32_t *cache)
                                (playing ? beat * 131u + TSEL->seq_idx * 7919u : 0u) + (uint32_t)song.g[G_CLOCK] * 77u +
                                arrangement_enabled * 5u + (ui.bpm_t != 0) * 104729u + song.solo * 37u, title);
     if (str_eq(title, "tracks"))
-        sig = sig * 31u + (uint32_t)batt_shown() * 7777u + (usb.config && !usb.suspended) * 99991u;
+        sig = sig * 31u + (uint32_t)batt_shown() * 7777u + (usb.config && !usb.suspended) * 99991u +
+              (uint32_t)(batt_pct() + 1) * 104723u;
     sig = sig * 31u + tc;
     if (!ui.force && sig == *cache)
         return;
@@ -326,8 +354,8 @@ static void te_header(const char *title, uint16_t tc, uint32_t *cache)
         fmt_int(b, song.g[G_BPM]);
         cv_text(4, 4, &FONT_L, b, ui.bpm_t ? C_WHITE : TE_G4);
         cv_text(56, 14, &FONT_TINY, "BPM", RGB(255, 238, 0));
-        cv_text(120, 4, &FONT_L, playing ? "PLAY" : "STOP", playing ? RGB(0, 220, 232) : RGB(255, 73, 215));
-        te_battery(198, 11);                            /* (PLAY / STOP end at x 184) */
+        cv_text(84, 4, &FONT_L, playing ? "PLAY" : "STOP", playing ? RGB(0, 220, 232) : RGB(255, 73, 215));
+        te_battery(200, 11);                            /* (PLAY / STOP end at x 148, "100%" starts there) */
         cv_rect(0, 39, 240, 1, TE_G1);
         cv_blit(0, 0);
         return;
