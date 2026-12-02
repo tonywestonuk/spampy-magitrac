@@ -1,0 +1,10 @@
+build/*.o
+build/*.elf
+build/*.dis
+build/*.bin
+build/gen/
+build/genwav/
+build/loader/
+build/gen_samples.cache
+tools/__pycache__/
+.venv/
