@@ -862,7 +862,7 @@ static void dust_process(int32_t *l, int32_t *r, uint32_t n)
     hiss = d * 2;
     pc = (uint32_t)d * 7u;                              /* crackle: chance per sample, x 2^-22 */
     bed0 = dust.bed;                                    /* ~0.1 s from 0 to full (238 a block of 32) */
-    bed1 = dust.bed = clamp(dust.bed + (song.playing ? 238 : -238), 0, 32767);
+    bed1 = dust.bed = clamp(dust.bed + ((song.playing || !MG_SEQ) ? 238 : -238), 0, 32767);   /* (no transport: always) */
     for (i = 0; i < (int32_t)n; i++) {
         int32_t x = l[i], y = r[i];
         int32_t bed = bed0 + (((bed1 - bed0) * i) >> CTL_LOG2);

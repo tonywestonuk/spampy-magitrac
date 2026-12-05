@@ -18,6 +18,10 @@
 #ifndef MG_PUNCH
 #define MG_PUNCH 0               /* the 27 punch-in FX (punch.c: its 64 KB ring), FREEZE; the FX layer keeps its knobs */
 #endif
+#ifndef MG_SEQ
+#define MG_SEQ 0                 /* the sequencer: transport, patterns, REC, count-in, free take, fills, sections; MIDI
+                                  * clock in only sets the tempo (the arp and the synced FX follow it) */
+#endif
 #ifndef MG_TEXTURE
 #define MG_TEXTURE 0             /* GLO > TEXTURE, the looping bed under the mix (fx.c) */
 #endif

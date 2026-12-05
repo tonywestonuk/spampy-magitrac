@@ -1626,7 +1626,9 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
             input_off_now(t, note);
         }
     }
+#if MG_SEQ
     arm_start(t);
+#endif
     if (kh_on(t)) {                               /* (2.7) KBD HOLD (before the free take's note: the held notes end
                                                    * there first, then this one starts) */
         uint32_t ti = trk_index(t) % NTRK;
@@ -1638,14 +1640,18 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
             return;                               /* (already held, in this chord: it sounds) */
         kh_set[ti][(note >> 5) & 3u] |= 1u << (note & 31u);
     }
+#if MG_SEQ
     if (ft_on && t == &trk[ft_trk % NTRK])
         ft_note_on(note, vel);
+#endif
     if (t->p[P_AMODE]) {
         arp_add(t, note);                         /* (the arp records the notes it plays) */
         return;
     }
+#if MG_SEQ
     if (((song.rec >> trk_index(t)) & 1u) && song.playing)
         rec_note(t, note, vel, 0, 1);
+#endif
     if (in_chord)                                 /* a chord from the keys: maybe strummed (voice.c) */
         trk_note_chord(t, in_chord, in_chord_n, in_chord_i, vel);
     else
@@ -1655,8 +1661,10 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
 static void input_off(track_t *t, uint32_t note)
 {
     if (is_drum(t)) {
+#if MG_SEQ
         if (ft_on && ft_trk == TRK_DRUM)
             ft_note_off(midi_drum_lane(note));
+#endif
         return;
     }
     if (kh_on(t) && kh_has(t, note)) {             /* (2.7) KBD HOLD: it goes on sounding */
@@ -1672,9 +1680,11 @@ static void input_off(track_t *t, uint32_t note)
 }
 static void input_off_now(track_t *t, uint32_t note)
 {
+#if MG_SEQ
     if (ft_on && t == &trk[ft_trk % NTRK])
         ft_note_off(note);
     rec_release(t, note);
+#endif
     arp_remove(t, note);                            /* both: the note may have started in the */
     trk_note_off(t, note);                          /* other mode (ARP switched while held) */
 }
@@ -1686,11 +1696,15 @@ static void drum_input(uint32_t lane, uint32_t lvl, uint32_t rat, int rec)
     track_t *t = TDRUM;
     lane &= 15u;
     pen_lane = (uint8_t)lane;
+#if MG_SEQ
     arm_start(t);
     if (ft_on && ft_trk == TRK_DRUM)
         ft_note_on(lane, lvl);
     if (rec && ((song.rec >> TRK_DRUM) & 1u) && song.playing)
         rec_hit(t, lane, lvl, rat);
+#else
+    (void)rat; (void)rec;
+#endif
     trk_note_on(t, LANE_NOTE[lane], lvl_vel(lvl, 100));
 }
 
@@ -2884,6 +2898,8 @@ static void mclk_event(uint32_t st, uint32_t src)  /* a realtime message; src 1 
     uint32_t now = fm1_ms;
     if (!song.g[G_SYNC] || src != (uint32_t)song.g[G_SYNC])
         return;
+    if (!MG_SEQ && (st == 0xFAu || st == 0xFBu || st == 0xFCu))
+        return;                                    /* (no transport: only the pulses count, for the tempo) */
     if (st == 0xFAu || st == 0xFBu) {              /* START: from the top; CONTINUE: on from where it stopped */
         mclk.pos = mclk.done = 0;
         mclk.have = 0;
@@ -2979,6 +2995,9 @@ static void clkout_block(uint32_t n)
 static void events_block(uint32_t n)
 {
     uint32_t i, pr, adv;
+#if !MG_SEQ
+    adv = n * (uint32_t)song.g[G_BPM];              /* (no transport: the arp runs free on the tempo) */
+#else
     if (mo_any && !song.g[G_MIDI]) {            /* MIDI = KEYS again: end what the sequencer had sent */
         seq_out_all_off();
         mo_any = 0;
@@ -3058,6 +3077,7 @@ static void events_block(uint32_t n)
         fill_arm = 0;
     }
     fill_now = (uint8_t)(fill_held || fill_bar_on);
+#endif /* MG_SEQ */
     {   /* GLO > SYSTEM > IN changed to or from CH n, or a channel of GLO > MIDI / DRUMS (2.6): what the other routing
          * started is released (its note-offs would go elsewhere now: stuck notes), the pedals and wheels too */
         static uint8_t route_was;
@@ -3231,6 +3251,7 @@ static void events_block(uint32_t n)
             if (st == 0x90u && d2)
                 drum_input(midi_drum_lane(d1), vel_lvl(d2), 0, 1);
         } else if (st == 0x90u && d2) {
+#if MG_SEQ
             if (t == TSEL) {                          /* the SEQ layer's pen: this note, or the chord held (2.6) */
                 if (!(mi_pen[0] | mi_pen[1] | mi_pen[2] | mi_pen[3]) || pen_n >= 4u)
                     pen_n = 0;
@@ -3238,19 +3259,25 @@ static void events_block(uint32_t n)
                 mi_pen[d1 >> 5] |= 1u << (d1 & 31u);
             }
             step_in_push(d1 | 0x80u | trk_index(t) << 8);
+#endif
             input_on(t, d1, d2);
         } else {
+#if MG_SEQ
             mi_pen[d1 >> 5] &= ~(1u << (d1 & 31u));
             step_in_push(d1 | trk_index(t) << 8);
+#endif
             input_off(t, d1);
         }
     }
+#if MG_SEQ
     for (i = 0; i < NTRK; i++)
         seq_tick(&trk[i], adv);
     click_tick();
+#endif
     roll_block(adv);
     for (i = 0; i < NPART; i++)
         arp_tick(&trk[i], adv);
+#if MG_SEQ
     if (song.playing) {
         song.tick++;
         clk_pos += adv;
@@ -3262,4 +3289,5 @@ static void events_block(uint32_t n)
         arr_elapse(&arrangement_clock, adv, 1u);   /* (units: n x BPM, or the MIDI clock) */
 #endif
     }
+#endif /* MG_SEQ */
 }

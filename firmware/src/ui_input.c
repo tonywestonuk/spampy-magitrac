@@ -1022,6 +1022,11 @@ UI_SMALL static void holds_input(uint32_t pressed, uint32_t now_ms)
     static uint32_t rec_t0, save_t0;
     uint32_t rb = 1u << panel.btn[B_REC], sb = 1u << panel.btn[B_SAVE];
     uint32_t rec_down = (fm1_in.buttons & rb) != 0u, save_down = (fm1_in.buttons & sb) != 0u;
+    if (!MG_SEQ) {                                        /* (Magitrac build: nothing to record, REC is free) */
+        (void)prev_rec, (void)prev_wait, (void)eaten, (void)rec_on, (void)save_on, (void)rec_t0, (void)save_t0;
+        (void)pressed, (void)now_ms, (void)rec_down, (void)save_down;
+        return;
+    }
     if (on_song_page())
         rec_down = 0, pressed &= ~rb;                     /* (the song page: REC stores a section) */
     /* REC */
@@ -1272,6 +1277,11 @@ UI_SMALL static void ui_input(void)
         b = panel_btn_of(id);
         switch (b) {
         case B_PLAY:
+#if !MG_SEQ
+            panic_req = (uint8_t)((1u << NTRK) - 1u);   /* (Magitrac build: no transport) PLAY = all notes off */
+            ui_message("ALL NOTES OFF");
+            break;
+#endif
 #if FELUCCA_ARRANGER
             if (!song.playing && arrangement_enabled && !arr_valid(&arrangement, arrangement_ready())) {
                 ui_message("EMPTY SECTION: REC");
