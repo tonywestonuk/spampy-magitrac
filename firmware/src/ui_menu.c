@@ -7,16 +7,36 @@
  * OCT- closes (from ABOUT: back to the section). */
 /* ------------------------------------------------------------ menu --- */
 /* (2.7: USB SERIAL only in a build with the serial console, FELUCCA_CDC=1: the FM-1's build has none) */
-enum { MI_COLOR, MI_ZOOM, MI_ACCEL, MI_LIGHTS, MI_KEYS, MI_NOTES, MI_LOWCUT, MI_USB,
+enum { MI_COLOR, MI_ZOOM, MI_ACCEL, MI_LIGHTS, MI_KEYS, MI_NOTES, MI_LOWCUT,
+#if FELUCCA_UAC
+       MI_USB,
+#endif
 #if FELUCCA_CDC
        MI_SERIAL,
 #endif
-       MI_RATE, MI_CPU1, MI_PANEL, MI_LCLEAR, MI_ABOUT, MI_NEON, MI_RUSH, MI_BLOCKS, MI_COUNT };
-static const char *const MI_NAME[MI_COUNT] = {"COLOR", "ZOOM", "KNOB ACCEL", "LIGHTS", "KEYS", "NOTES", "SPEAKER LOWCUT", "USB AUDIO",
+#if FELUCCA_UAC
+       MI_RATE,
+#endif
+       MI_CPU1, MI_PANEL, MI_LCLEAR, MI_ABOUT,
+#if MG_GAMES
+       MI_NEON, MI_RUSH, MI_BLOCKS,
+#endif
+       MI_COUNT };
+static const char *const MI_NAME[MI_COUNT] = {"COLOR", "ZOOM", "KNOB ACCEL", "LIGHTS", "KEYS", "NOTES", "SPEAKER LOWCUT",
+#if FELUCCA_UAC
+                                              "USB AUDIO",
+#endif
 #if FELUCCA_CDC
                                               "USB SERIAL",
 #endif
-                                              "USB RATE", "2ND CORE", "HARDWARE CALIBRATION", "MIDI LEARN CLEAR", "ABOUT", "NEON ORBIT", "NEON BREAKER", "NEON BLOCKS"};
+#if FELUCCA_UAC
+                                              "USB RATE",
+#endif
+                                              "2ND CORE", "HARDWARE CALIBRATION", "MIDI LEARN CLEAR", "ABOUT",
+#if MG_GAMES
+                                              "NEON ORBIT", "NEON BREAKER", "NEON BLOCKS",
+#endif
+};
 enum { MS_SCREEN, MS_LIGHTS, MS_AUDIO, MS_SYSTEM, MS_COUNT };
 static const char *const MS_NAME[MS_COUNT] = {"SCREEN", "LIGHTS", "AUDIO", "SYSTEM"};
 /* The five arcade entries are launched only by their HOME shortcuts.  They
@@ -69,14 +89,18 @@ UI_SMALL static const char *mi_value(uint32_t i, uint16_t *c)
         return KEYS_NAME[lights_keys % KEYS_N];
     case MI_NOTES: return lights_notes ? "ON" : "OFF";
     case MI_LOWCUT: return settings.lowcut ? "ON" : "OFF";
+#if FELUCCA_UAC
     case MI_USB: return usb_full ? "FULL" : "MASTER";
+#endif
 #if FELUCCA_CDC
     case MI_SERIAL: return usb_serial ? "ON" : "OFF";
 #endif
+#if FELUCCA_UAC
     case MI_RATE: {                                   /* (2.7 beta) the rates the USB audio input offers (usb.c) */
         static const char *const R[3] = {"AUTO", "44.1 KHZ", "48 KHZ"};
         return R[usb_rate % 3u];
     }
+#endif
     case MI_CPU1:                                     /* the render on both cores (fx.c); live, the sound is the same */
         *c = mi_cpu1_have() ? C_HI : C_DIM;
         return cpu1_off ? "OFF" : "ON";
@@ -181,8 +205,10 @@ UI_SMALL static void draw_menu(void)
                     for (q = 0; q < 5u; q++)
                         cv_rect(xv + 10 + (int32_t)q * 14, y + 39, 10, 10, pal[q]);
                 }
+#if FELUCCA_UAC
                 if (i == MI_RATE && usb_rate != usb_rate_now())
                     cv_text(xv + 8, y + 24, &FONT_M, "RESTART", C_AMB);   /* (usb.c: at the next start) */
+#endif
 #if FELUCCA_CDC
                 if (i == MI_SERIAL && usb_serial != usb_cdc_now())
                     cv_text(xv + 8, y + 30, &FONT_S, "RESTART", C_AMB);   /* (usb.c: at the next start) */
@@ -245,14 +271,17 @@ UI_SMALL static void mi_set(uint32_t i, int32_t s)
         fx_lowcut = (uint8_t)(settings.lowcut != 0);
         break;
     }
+#if FELUCCA_UAC
     case MI_USB:                                       /* right FULL, left MASTER */
         usb_full = (uint8_t)(s > 0 ? 1u : s < 0 ? 0u : !usb_full);
         break;
+#endif
 #if FELUCCA_CDC
     case MI_SERIAL:
         usb_serial = (uint8_t)(s > 0 ? 1u : s < 0 ? 0u : !usb_serial);
         break;
 #endif
+#if FELUCCA_UAC
     case MI_RATE:                                      /* (2.7 beta) AUTO 44.1 48: the knob steps (stops at the ends),
                                                         * OCT+ round; at the next start (usb.c usb_rate_mode) */
         if (s > 0 && usb_rate < 2u)
@@ -262,6 +291,7 @@ UI_SMALL static void mi_set(uint32_t i, int32_t s)
         else if (!s)
             usb_rate = (uint8_t)((usb_rate + 1u) % 3u);
         break;
+#endif
     case MI_CPU1:                                      /* right ON, left OFF; at once (the next block renders so) */
         cpu1_off = (uint8_t)(s > 0 ? 0u : s < 0 ? 1u : !cpu1_off);
         cpu1_units = cpu1_off ? 0 : -1;
@@ -301,6 +331,7 @@ UI_SMALL static void mi_set(uint32_t i, int32_t s)
             ui.force = 1;
         }
         break;
+#if MG_GAMES
     case MI_NEON:
         if (!s) neon_game_start();
         break;
@@ -310,6 +341,7 @@ UI_SMALL static void mi_set(uint32_t i, int32_t s)
     case MI_BLOCKS:
         if (!s) blocks_start();
         break;
+#endif
     default:
         break;
     }

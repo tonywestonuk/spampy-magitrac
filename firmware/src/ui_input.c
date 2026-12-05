@@ -5,7 +5,9 @@
 /* The LED picture is built off-line and copied one byte per column: clearing
  * and relighting would let the 10 kHz scan catch the dark gap and flicker. */
 static uint8_t led_pos[41];                        /* (col << 3) | row bit, 0xFF = none */
+#if MG_GAMES
 extern uint32_t neon_game_is_active(void), rush_game_is_active(void), blocks_game_is_active(void), bubbles_game_is_active(void), pang_game_is_active(void);
+#endif
 
 UI_SMALL static void led_pos_init(void)
 {
@@ -243,6 +245,7 @@ UI_SMALL static void ui_leds(void)
         led_put(dl, 14u + k, (int)((guide >> k) & 1u));
         led_put(bl, 14u + k, (int)((back >> k) & 1u));
     }
+#if MG_GAMES
     if (neon_game_is_active()) {                 /* Orbit: first, third, last */
         led_put(nl, 14u, 1); led_put(nl, 14u + 2u, 1); led_put(nl, 14u + 26u, 1);
     } else if (rush_game_is_active()) {          /* Breaker: first, third */
@@ -254,6 +257,7 @@ UI_SMALL static void ui_leds(void)
     } else if (pang_game_is_active()) {          /* Pang: first, third, last */
         led_put(nl, 14u, 1); led_put(nl, 14u + 2u, 1); led_put(nl, 14u + 26u, 1);
     }
+#endif
     if (lights_lvl)                                /* menu LIGHTS: every button glows, the lit ones stay full */
         for (k = 0; k < NB; k++)
             led_put(bl, panel.btn[k], 1);
@@ -1122,6 +1126,7 @@ UI_SMALL static void ui_input(void)
     scene_latched=0;
     if(scene_pick){int s=scene_key(notes);if(pressed&(1u<<panel.btn[B_HOME])){scene_pick=0;scene_restore();ui_message("SCENES OFF");return;}if(s>=0){scene_apply((uint32_t)s);return;}return;}
     if(scene_on&&(pressed&(1u<<panel.btn[B_HOME]))){scene_restore();ui_message("SCENES OFF");return;}
+#if MG_GAMES
     if ((combo_held & combo_mask) == combo_mask) {
         if (!neon_combo_latched && !neon_game_active) {
             home_eat = 1;
@@ -1151,10 +1156,14 @@ UI_SMALL static void ui_input(void)
         neon_combo_latched = 1;
         return;
     }
+#else
+    (void)combo_mask; (void)neon_combo_latched;
+#endif
     home = btn_hold(&ui.home_t0, B_HOME, now, 1);
     int32_t s;
     int layered;
     enc_hold = 0;                                       /* (panel.c: every knob readable again this pass) */
+#if MG_GAMES
 #if SPAMPY_BUBBLES
     if (bu_active) { bu_input(pressed, notes); return; }
 #endif
@@ -1162,6 +1171,7 @@ UI_SMALL static void ui_input(void)
     if (blocks_active) { blocks_input(pressed, notes); return; }
     if (neon_game_active) { neon_game_input(pressed, notes); return; }
     if (rush_game_active) { rush_input(pressed, notes); return; }
+#endif
     if (pressed || notes)
         ui_input_ms = fm1_ms;
     remote_poll();                                      /* (2.7) the buttons over MIDI */

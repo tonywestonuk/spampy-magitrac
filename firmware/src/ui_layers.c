@@ -740,6 +740,13 @@ UI_SMALL static void layer_screen_draw(void)
                                                           "wobble", "k low", "k mid", "k high", "rewind", "oct up", "flange",
                                                           "pan", "freeze", "loop8t", "mono", "fade"};
             int on = punch.req == (int8_t)i, black = i >= 16u;
+            if (!MG_PUNCH) {                            /* (Magitrac build: no punch-ins, the keys are blank) */
+                tl[i].lab[0] = 0;
+                tl[i].bg = TE_G1;
+                tl[i].fg = C_WHITE;
+                tl[i].top = 0;
+                continue;
+            }
             str_cpy(tl[i].lab, PSHORT[i], 8);
             /* One coloured tile per effect: black-key effects use a deeper shade. */
             tl[i].bg = on ? C_WHITE : black ? TE_DIM[(i - 16u) & 3u] : TE_MID[i & 3u];

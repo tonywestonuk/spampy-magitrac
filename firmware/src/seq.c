@@ -1896,7 +1896,7 @@ static void midi_fx(uint32_t note, int on)
         return;
     k = note - 53u;
     fx = punch_fx_of_key(k);
-    if (fx < 0 || fx >= (int32_t)PUNCH_NFX)
+    if (!MG_PUNCH || fx < 0 || fx >= (int32_t)PUNCH_NFX)
         return;
     if (on) {
         punch.req = (int8_t)fx;
@@ -1920,7 +1920,7 @@ static void key_down(uint32_t k)
     case LY_FX: {                                     /* FX held: the keys pick a punch-in effect (white and black) */
         int32_t fx = punch_fx_of_key(k);
         kb_kind[k] = KS_FX;
-        if (fx >= 0 && fx < (int32_t)PUNCH_NFX) {
+        if (MG_PUNCH && fx >= 0 && fx < (int32_t)PUNCH_NFX) {
             punch.req = (int8_t)fx;
             punch.keybit = 1u << k;
         }
@@ -2119,14 +2119,17 @@ static void audition_block(void)
             trk_note_on(TDRUM, LANE_NOTE[l], lvl_vel((lv >> (2u * l)) & 3u, 100));
 }
 
+#if MG_GAMES
 extern uint32_t neon_game_is_active(void);
 extern uint32_t rush_game_is_active(void);
 extern uint32_t blocks_game_is_active(void);
 extern uint32_t bubbles_game_is_active(void);
 extern uint32_t pang_game_is_active(void);
+#endif
 static void keyboard_block(void)
 {
     uint32_t cur = fm1_in.notes, ch = cur ^ kb_prev, k, r;
+#if MG_GAMES
     if (neon_game_is_active() || rush_game_is_active() || blocks_game_is_active() || bubbles_game_is_active() || pang_game_is_active()) {
         aud_lanes = 0;
         for (k = 0; k < 27u; k++)
@@ -2134,6 +2137,7 @@ static void keyboard_block(void)
         kb_prev = 0;
         return;
     }
+#endif
     audition_block();
     /* (2.7: MUTE mode stays when EDIT is let go, until a black key again: the mutes at hand, live; 2.6 went back to
      * erasing) */

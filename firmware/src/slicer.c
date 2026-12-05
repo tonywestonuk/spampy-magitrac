@@ -46,6 +46,7 @@ static const uint16_t SL_PAT[SL_NPAT] = {
 };
 static const uint8_t SL_DEN[6] = {2, 4, 8, 3, 6, 12};   /* P_SLRATE (N_SLDIV): a step = 1 / DEN beats */
 
+#if MG_SLICER
 static int16_t sl_buf[NTRK][SL_LEN] __attribute__((section(".pool")));
 typedef struct {
     uint32_t pos, len;           /* clock units into the step, its length */
@@ -226,3 +227,9 @@ static void slicer_drums(int32_t *ml, int32_t *mr, int32_t *rev, int32_t *dly, u
         }
     }
 }
+#else /* Magitrac build: no SLICER; the mix calls these as before and gets the plain path */
+static void slicer_start(uint32_t pos) { (void)pos; }
+static void slicer_track(const track_t *t, int32_t *b, uint32_t n) { (void)t; (void)b; (void)n; }
+static int slicer_busy(const track_t *t) { (void)t; return 0; }
+static void slicer_drums(int32_t *ml, int32_t *mr, int32_t *rev, int32_t *dly, uint32_t n) { drums_render(ml, mr, rev, dly, n); }
+#endif /* MG_SLICER */

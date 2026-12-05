@@ -1017,6 +1017,7 @@ static uint32_t units_split(void)
 }
 
 static int32_t master_cur = -1;                        /* the volume knob, ramped per sample (no zipper) */
+#if MG_TEXTURE
 /* ---- TEXTURE (SLOOP 2.6, GLO > TEXTURE): a looping bed under the mix, the glue of lo-fi and ambient tracks, without
  * taking a track. SRC: a generated noise (no memory, nothing to load) or a user sample slot looped (USR1..4, its first
  * zone at its own pitch; a looped zone from its loop, else whole), LEVEL, TONE (the DJ filter: left a low-pass, right a
@@ -1264,6 +1265,8 @@ static void texture_mix(int32_t *l, int32_t *r, uint32_t n)
         texture_reset(src);                             /* faded out: the new source from rest */
 }
 
+#endif /* MG_TEXTURE */
+
 static void mix_block(int32_t *out, uint32_t n)
 {
     uint32_t i, c1;
@@ -1304,16 +1307,22 @@ static void mix_block(int32_t *out, uint32_t n)
             acc[0].sr[i] += acc[1].sr[i];
         }
     }
+#if MG_TEXTURE
     texture_mix(mix_l, mix_r, n);                       /* GLO > TEXTURE (2.6): the bed, dry; after both cores' units
                                                          * (what it adds does not depend on them: the same sum) */
+#endif
+#if MG_PUNCH
     punch_freeze_feed(acc[0].sr, mix_l, mix_r, n);     /* punch-in FREEZE: the whole dry mix into the held reverb */
+#endif
     fx_buses(acc[0].sc, acc[0].sd, acc[0].sr, wet_l, wet_r, n);
     for (i = 0; i < n; i++) {
         mix_l[i] += wet_l[i];
         mix_r[i] += wet_r[i];
     }
     dust_process(mix_l, mix_r, n);
+#if MG_PUNCH
     punch_process(mix_l, mix_r, n);
+#endif
     djf_process(mix_l, mix_r, n);
     m1 = (int32_t)song.master_q12;
     m0 = master_cur < 0 ? m1 : master_cur;

@@ -448,6 +448,7 @@ UI_SMALL static void graph_fx(const track_t *t, uint16_t c)
 /* SLICER page: the pattern's 16 steps, a 'x' step a full bar; a '.' step: GATE a bar as high as
  * it stays open (DEPTH), STUT hatched (it repeats the last 'x'); the step playing underlined.
  * Grey when the SLICER is OFF. */
+#if MG_SLICER
 UI_SMALL static void graph_slicer(const track_t *t, uint16_t c)
 {
     uint32_t i, pat = sl_pattern(t), mode = (uint32_t)t->p[P_SLCR], cur = sl[t - trk].idx;
@@ -470,6 +471,7 @@ UI_SMALL static void graph_slicer(const track_t *t, uint16_t c)
             cv_rect(x, 85, 11, 3, C_WHITE);
     }
 }
+#endif /* MG_SLICER */
 UI_SMALL static uint32_t steps_hash(const track_t *t)
 {
     uint32_t h = 2166136261u, i;
@@ -520,8 +522,10 @@ UI_SMALL static uint32_t graph_signature(void)
         uint32_t q;
         for (q = 0; q < FAV_N; q++) h = h * 31u + fav[q];
     }
+#if MG_SLICER
     if (pg->graph == GR_SLCR && t->p[P_SLCR])        /* the SLICER's step playing */
         h ^= (sl[song.sel].idx + 1u) * 2654435761u;
+#endif
     if (pg->graph == GR_SLOTS)                       /* (a checksum over each slot) */
         for (i = 0; i < 4u; i++)
             h ^= (uint32_t)project_used(i) << (20u + i);
@@ -960,9 +964,11 @@ static void draw_graph(void)
         case GR_FX:
             graph_fx(t, c);
             break;
+#if MG_SLICER
         case GR_SLCR:
             graph_slicer(t, c);
             break;
+#endif
         case GR_BROWSE:
             cv_oy = 0;
             graph_browse();
@@ -1511,6 +1517,7 @@ static void draw_card_screen(void)
 
 /* SPAMPY SLICER: preserve the 16-step pattern, but present it as a neon pad
  * grid with the four live controls above it.  No slicer value is changed here. */
+#if MG_SLICER
 UI_SMALL static void draw_slicer_screen(void)
 {
     const track_t *t = TSEL;
@@ -1574,9 +1581,11 @@ UI_SMALL static void draw_slicer_screen(void)
     }
     cv_oy = 0;
 }
+#endif /* MG_SLICER */
 static void vis_draw(void);                     /* ui_vis.c */
 static int vis_shown(void);
 static uint8_t vis_on, vis_shown_last, vis_name_t;   /* the visualiser (ui_vis.c): on, drawn last frame, its name's time */
+#if MG_GAMES
 #ifdef UI_PAGES_HARNESS_ONLY
 static void neon_audio_trigger(uint32_t hz, uint32_t ms) { (void)hz; (void)ms; }
 #else
@@ -1950,6 +1959,7 @@ static void pang_tick(void){uint32_t now=fm1_ms,i,steps=0;if(!pang_run||pang_pau
 static void pang_ball_draw(int x,int y,uint8_t s){int r=pang_radius(s);uint16_t c=s==2u?RGB(255,54,190):s==1u?RGB(0,220,235):RGB(255,224,95);cv_rect(x-r,y-r+3,r*2+1,r*2-5,c);cv_rect(x-r+3,y-r,r*2-5,r*2+1,c);cv_rect(x-r/2,y-r/2,r/2+2,r/2+1,C_WHITE);cv_rect(x+r/3,y+r/3,r/2,r/3,RGB(36,8,78));}
 static void pang_draw(void){uint32_t pass,i,now=fm1_ms;pang_tick();if(!ui.force&&now-pang_draw_at<35u)return;pang_draw_at=now;for(pass=0;pass<2;pass++){cv_begin(240,120,RGB(4,2,29));cv_oy=pass?-120:0;cv_rect(0,0,240,240,RGB(4,2,29));for(i=0;i<25u;i++)cv_rect((int)((i*47u+9u)%238u),40+(int)((i*29u)%151u),2,2,i&1u?RGB(0,220,235):RGB(255,54,190));cv_rect(0,0,240,34,RGB(10,3,35));cv_text(5,1,&FONT_L,"NEON PANG",RGB(255,54,190));cv_text(164,3,&FONT_TINY,"LIVES",RGB(0,220,235));cv_text(164,17,&FONT_TINY,"SCORE",RGB(0,220,235));{char q[10];fmt_int(q,(int32_t)pang_lives);cv_text(205,3,&FONT_TINY,q,C_WHITE);fmt_int(q,(int32_t)pang_score);cv_text(205,17,&FONT_TINY,q,C_WHITE);}cv_rect(0,33,240,2,RGB(0,220,235));for(i=0;i<6u;i++)cv_line(120,183,(int)i*48-12,239,RGB(78,12,126));for(i=0;i<4u;i++)cv_line(0,188+(int)i*(int)i*4,239,188+(int)i*(int)i*4,RGB(48,13,99));for(i=0;i<PANG_BALLS;i++)if(pang_ball_on[i])pang_ball_draw(pang_bx[i],pang_by[i],pang_ball_sz[i]);if(pang_rope){cv_line(pang_x+12,225,pang_x+12,(int)pang_rope_y,RGB(255,224,95));cv_line(pang_x+10,(int)pang_rope_y+3,pang_x+12,(int)pang_rope_y,RGB(255,224,95));cv_line(pang_x+14,(int)pang_rope_y+3,pang_x+12,(int)pang_rope_y,RGB(255,224,95));}cv_rect(pang_x,226,25,6,RGB(0,220,235));cv_rect(pang_x+5,222,15,5,RGB(255,54,190));if(!pang_run||pang_over||pang_pause){cv_rect(22,103,196,55,RGB(10,3,38));cv_rect(22,103,196,2,RGB(255,54,190));cv_text(pang_pause?(240-text_w(&FONT_S,"PAUSED"))/2:67,111,&FONT_S,pang_over?"GAME OVER":pang_pause?"PAUSED":"NEON PANG",C_WHITE);cv_text(pang_pause?(240-text_w(&FONT_TINY,"PLAY TO RESUME"))/2:43,138,&FONT_TINY,pang_pause?"PLAY TO RESUME":"PLAY START KEY FIRE",RGB(0,220,235));}cv_blit(0,pass*120u);}cv_oy=0;}
 
+#endif /* MG_GAMES */
 UI_SMALL static void ui_draw(void)
 {
     ui.frame++;
@@ -1976,6 +1986,7 @@ UI_SMALL static void ui_draw(void)
         if (!ui.msg_t)
             ui_message("ERASED");
     }
+#if MG_GAMES
     if (neon_game_active) {
         if (!neon_game_running) arcade_start_screen("NEON ORBIT",64,"ARROWS MOVE  KEYS FIRE",0,&neon_level_sel); else neon_game_draw();
         ui.force = 0;
@@ -1995,6 +2006,7 @@ UI_SMALL static void ui_draw(void)
         ui.force = 0;
         return;
     }
+#endif /* MG_GAMES */
     if (!ui.menu && (ui.layer != LY_PLAY || ui.hold_kind)) {   /* a layer held / a hold to confirm */
         if (ui.hold_kind)
             hold_screen_draw();
@@ -2059,6 +2071,7 @@ UI_SMALL static void ui_draw(void)
         return;
     }
     cursor_fix();
+#if MG_SLICER
     if (!ui.home && cur_page()->graph == GR_SLCR) {
         draw_capture = 1;
         draw_columns();
@@ -2068,6 +2081,7 @@ UI_SMALL static void ui_draw(void)
         ui.force = 0;
         return;
     }
+#endif
     if (!ui.home && (cur_page()->graph == GR_FX || cur_page()->graph == GR_SCALE ||
         cur_page()->graph == GR_ARP || cur_page()->graph == GR_STEPS ||
         (cur_page()->fam == FAM_ARP && cur_page()->id[0] == P_ASWING) ||

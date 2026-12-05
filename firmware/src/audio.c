@@ -25,6 +25,7 @@ static volatile uint32_t t5_nested_ticks;              /* TIMER4 ticks TIMER5 sp
 static int16_t scope_buf[SCOPE_N], scope_bufr[SCOPE_N];   /* left, right (the visualiser): the mix at full level */
 static uint32_t scope_w;
 
+#if MG_GAMES
 static volatile uint32_t neon_audio_step, neon_audio_left;
 static uint32_t neon_audio_phase;
 static void neon_audio_trigger(uint32_t hz, uint32_t ms)
@@ -51,12 +52,15 @@ static void neon_audio_mix(int32_t *out, uint32_t n)
         neon_audio_left = left - 1u;
     }
 }
+#endif /* MG_GAMES */
 
 static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 -> 24 bit */
 {
     uint32_t i;
     mix_block(out, n);
+#if MG_GAMES
     neon_audio_mix(out, n);
+#endif
 #if FELUCCA_UAC
     uac_tap(usb_full_now ? usb_out : out, n);           /* the USB audio input: the master output, or at full level */
 #endif

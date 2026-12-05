@@ -23,7 +23,9 @@ static const char *const PUNCH_NAME[PUNCH_NFX] = {
 #define PX_FRZ_CAP 8192u                  /* FREEZE: samples of the mix poured into the held reverb (186 ms) */
 #define PX_RWD_ACC 17                     /* REWIND: speed change per sample (Q16): +1 to -3 in 0.35 s */
 #define PX_RWD_MAX (3 << 16)
+#if MG_PUNCH
 static int16_t punch_ring[PUNCH_N] __attribute__((section(".pool")));
+#endif
 static struct {
     volatile int8_t req;          /* effect asked for by the keys (-1 none), ISR keyboard_block */
     volatile uint8_t hold;        /* FX button held (UI main loop) */
@@ -48,6 +50,7 @@ static struct {
     int32_t mabs;                 /* the mix's mean level, |l| + |r| (FREEZE's target), ~0.2 s */
     int32_t fg;                   /* FREEZE: the held reverb's gain, Q10 */
 } punch = {.req = -1, .cur = -1, .fg = 8192};
+#if MG_PUNCH
 
 static int px_loop(int32_t fx) { return fx <= PX_STUT || fx == PX_LOOP8T; }   /* on the grid */
 static int px_replay(int32_t fx) { return fx <= PX_HALF || fx == PX_LOOP8T; } /* replays a span of the ring */
@@ -436,6 +439,8 @@ static void punch_process(int32_t *l, int32_t *r, uint32_t n)
             punch.cur = -1;
     }
 }
+
+#endif /* MG_PUNCH */
 
 /* a key (0..26, from F3) -> its white key index 0..15, -1 = a black key (the layers' steps use it too) */
 static int32_t punch_key(uint32_t k)

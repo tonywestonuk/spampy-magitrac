@@ -13,6 +13,20 @@
 #include "fm1_lcd_hw.h"
 #include "fm1_cpu1.h"      /* the second core (X0X): started in main.c, used by the render later */
 #include "felucca_tables.h"
+/* Magitrac build: a pure synth for MIDI and the keys. The groovebox parts are compiled out (0) to get their
+ * flash and RAM back; 1 builds a part back in. */
+#ifndef MG_PUNCH
+#define MG_PUNCH 0               /* the 27 punch-in FX (punch.c: its 64 KB ring), FREEZE; the FX layer keeps its knobs */
+#endif
+#ifndef MG_TEXTURE
+#define MG_TEXTURE 0             /* GLO > TEXTURE, the looping bed under the mix (fx.c) */
+#endif
+#ifndef MG_SLICER
+#define MG_SLICER 0              /* the per-track SLICER insert (slicer.c: its 40 KB of buffers) */
+#endif
+#ifndef MG_GAMES
+#define MG_GAMES 0               /* the arcade games (ui_draw.c), their HOME combos and beeps */
+#endif
 
 #include "libc.c"
 #include "lcd.c"
@@ -42,7 +56,7 @@
                                   * build (its 6-8 KB: the flash is full); FELUCCA_CDC=1 builds it back */
 #endif
 #ifndef FELUCCA_UAC                      /* (before usb.c: it defaults to 0) */
-#define FELUCCA_UAC 1            /* USB audio input: the master output, 16-bit stereo 44.1 kHz (usb.c, after Felucca 1.0) */
+#define FELUCCA_UAC 0            /* Magitrac: off (pure synth, no USB audio). USB audio input: the master output, 16-bit stereo 44.1 kHz (usb.c, after Felucca 1.0) */
 #endif
 #ifndef FELUCCA_UAC_TONE
 #define FELUCCA_UAC_TONE 0       /* bench: the USB input sends test triangles instead of the music */
