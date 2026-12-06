@@ -18,9 +18,20 @@
 #ifndef MG_PUNCH
 #define MG_PUNCH 0               /* the 27 punch-in FX (punch.c: its 64 KB ring), FREEZE; the FX layer keeps its knobs */
 #endif
+#ifndef MG_LINKTEST
+#define MG_LINKTEST 0            /* the USB-C link test (linktest.c): started only by the server's SysEx 03 */
+#endif
+#ifndef MG_LINK
+#define MG_LINK 1                /* the USB-C link to the Magitrac server (link.c): its MIDI at 4 Mbaud, asked by SysEx 04 */
+#define MG_BATTLOG 1             /* the battery's last 2 minutes in RAM, read over USB (ui_studio.c, tools/fm1_batt.py log) */
+#endif
 #ifndef MG_SEQ
 #define MG_SEQ 0                 /* the sequencer: transport, patterns, REC, count-in, free take, fills, sections; MIDI
                                   * clock in only sets the tempo (the arp and the synced FX follow it) */
+#endif
+#ifndef MG_SONG
+#define MG_SONG 0                /* projects: sections A..D, their flash copies, autosave, the SONG page and the SAVE
+                                  * layer's section keys (SAVE held still saves / deletes a sound) */
 #endif
 #ifndef MG_TEXTURE
 #define MG_TEXTURE 0             /* GLO > TEXTURE, the looping bed under the mix (fx.c) */
@@ -71,10 +82,21 @@
 #endif
 #if FELUCCA_UART
 #include "midi_uart.c"
+#include "linktest.c"         /* (Magitrac build) the USB-C link test, MG_LINKTEST */
+#else
+#undef MG_LINKTEST
+#define MG_LINKTEST 0
+#undef MG_LINK
+#define MG_LINK 0
 #endif
-#define FELUCCA_ARRANGER 1
+#if !FELUCCA_OTA                /* (the battery log answers over the OTA SysEx plumbing) */
+#undef MG_BATTLOG
+#define MG_BATTLOG 0
+#endif
+#define FELUCCA_ARRANGER 1      /* (also the TRACKS home screen: keep 1; MG_SONG takes the song parts out) */
 #include "arranger.c"
 #include "seq.c"
+#include "link.c"             /* (Magitrac build) the USB-C link, MG_LINK (after seq.c: panic_req) */
 #include "audio.c"
 #include "cpu1.c"           /* the second core: boot, self-test, state (ABOUT, console) */
 #include "panel.c"

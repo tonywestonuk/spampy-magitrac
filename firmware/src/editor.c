@@ -400,7 +400,7 @@ UI_SMALL static const param_desc_t *ed_desc(uint32_t scope, uint32_t id, int16_t
  * then writes it through the usual A/B commit: a cut-off restore never leaves half an object. */
 #if FELUCCA_FLASH
 #define ED_BK_RAW ((uint8_t *)&proj_tmp)                  /* the staging RAM (main loop, as the project loads) */
-_Static_assert(sizeof proj_tmp >= sizeof(project_t) && sizeof proj_tmp >= sizeof(up_bank_t) &&
+_Static_assert((!MG_SONG || sizeof proj_tmp >= sizeof(project_t)) && sizeof proj_tmp >= sizeof(up_bank_t) &&
                sizeof proj_tmp >= sizeof(persist_t), "backup staging");
 static persist_t ed_bk_set;                             /* LIST's snapshot of the settings */
 static uint8_t ed_bk_ml[MIDI_PART];                     /* .. and of the MIDI part (2.6, object 10: project.c) */
@@ -416,17 +416,23 @@ UI_SMALL static const uint8_t *ed_bk_obj(uint32_t id, uint32_t *len)   /* 0 = no
 {
     *len = 0;
     if (id == 0u) {
+#if MG_SONG
         *len = sizeof(project_t);
-        return ED_BK_RAW;
+#endif
+        return ED_BK_RAW;                                 /* (Magitrac build: no projects, empty) */
     }
     if (id == 1u) {
         *len = sizeof ed_bk_set;
         return (const uint8_t *)&ed_bk_set;
     }
     if (id >= 2u && id <= 5u) {
+#if MG_SONG
         if (project_used(id - 2u))
             *len = sizeof proj_slot[0];
         return (const uint8_t *)&proj_slot[id - 2u];
+#else
+        return ED_BK_RAW;                                 /* (empty) */
+#endif
     }
     if (id == 6u || id == 7u) {                           /* a user preset bank, read where it is (upreset.c) */
         const up_bank_t *bk = up_bank_xip[id - 6u];
@@ -572,7 +578,9 @@ UI_SMALL static int ed_backup(uint32_t cmd, const uint8_t *a, uint32_t na)   /* 
     if (cmd == ED_BK_LIST) {
         rc = !flash_ok ? 4u : 0u;
         if (!rc) {
+#if MG_SONG
             proj_capture((project_t *)ED_BK_RAW);           /* the working project, as it is now */
+#endif
             persist_fill(&ed_bk_set);
             midi_part_fill(ed_bk_ml);
             ed_bk_valid = 1;
@@ -691,11 +699,13 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
         return;
     }
     switch (cmd) {
+#if MG_SEQ                                                 /* (Magitrac build: the LIVE page is the groovebox's) */
     case ED_LIVE:                                          /* v12: the LIVE page */
         if (na < 1u)
             return;
         ed_live(a, na);
         break;
+#endif
     case ED_INFO:
         ed_str(FELUCCA_VERSION, 24);
         ed_b(NENGINES);
@@ -750,6 +760,7 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
             for (i = 0; i <= (uint32_t)(d->max - d->min) && i < 64u; i++)   /* (the 34 drum kits) */
                 ed_str(d->names[i], 8);
         break;
+#if MG_SEQ                                                 /* (Magitrac build: no patterns) */
     case ED_STEP_GET:
     case ED_STEP_SET:
         if (na < 1u || a[0] >= NSTEP)
@@ -764,6 +775,7 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
         ed_b(a[0]);
         ed_step_out(TSEL, a[0]);
         break;
+#endif
     case ED_PRESET:                                        /* engine, preset */
         if (na < 2u || a[0] >= NENGINES)
             return;
@@ -784,10 +796,12 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
             break;
         }
 #endif
+#if MG_SONG
         if (a[0] == 1u)
             project_save(a[1] & 3u);
         else if (a[0] == 0u)
             project_load(a[1] & 3u);
+#endif
         ed_b(a[0]);
         ed_b(a[1] & 3u);
         ed_b(project_used(a[1] & 3u));
@@ -1014,6 +1028,7 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
         for (i = 0; i < P_COUNT; i++)
             ed_v(trk[a[0]].p[i]);
         break;
+#if MG_SEQ                                                 /* (no patterns) */
     case ED_TRACK_STEP:                                    /* track, index [, step] -> track, index, step (as STEP_GET) */
         if (na < 2u || a[0] >= NTRK || a[1] >= NSTEP)
             return;
@@ -1063,6 +1078,7 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
             ed_b(rt >> (7u * i));
         break;
     }
+#endif
     case ED_TRACK_PARAM: {                                 /* track, id [, v14] -> track, id, v14 */
         track_t *t;
         if (na < 2u || a[0] >= NTRK || a[1] >= P_COUNT)
@@ -1080,6 +1096,7 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
         ed_v(t->p[a[1]]);
         break;
     }
+#if MG_SEQ                                                 /* (no locks, nudges, fills) */
     /* v7 (SLOOP 2.4): the parameter locks and nudges of a track (core.h plock_t / micro, seq.c lock_step) */
     case ED_LOCK_GET: {                                    /* track -> track, n, n x (step, param, v14) */
         const track_t *t;
@@ -1178,6 +1195,7 @@ UI_SMALL static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes b
         ed_b(step_fill(t, a[1]));
         break;
     }
+#endif
     default:
         return;
     }
@@ -1198,6 +1216,22 @@ UI_SMALL static void ed_service(void)
         for (i = 0; i < k; i++)
             f[i] = p[3u + i];
         ota_frame_done();
+#if MG_BATTLOG
+        if (k >= 2u && f[0] == 2u && f[1] == 1u) {         /* the battery's last 2 minutes (ui_studio.c) */
+            bl_send();
+            return;
+        }
+        if (k >= 2u && f[0] == 2u && (f[1] == 2u || f[1] == 3u)) {   /* the battery burner on / off, answered */
+            uint8_t r[8] = {0xF0, 0x7D, 0x4D, 0x47, 0x02, 0x02, 0, 0xF7};
+            if (f[1] == 2u)
+                burn_start();
+            else
+                burn_stop();
+            r[6] = burn_on;
+            ota_wire_send(r, sizeof r);
+            return;
+        }
+#endif
         if (k && f[0] == 2u) {                             /* battery query: the raw reading back, to calibrate batt_pct */
             uint8_t r[8] = {0xF0, 0x7D, 0x4D, 0x47, 0x02, (uint8_t)(song.batt_raw & 127),
                             (uint8_t)((song.batt_raw >> 7) & 127), 0xF7};
@@ -1207,6 +1241,9 @@ UI_SMALL static void ed_service(void)
         mg_apply(f, k);
         return;
     }
+#if MG_BATTLOG
+    burn_stop();                                           /* anything else from a computer (an update): the whole loop */
+#endif
     if (n < 4u || p[0] != ED_HDR0 || p[1] != ED_HDR1 || p[2] != ED_HDR2)
         return;
     ed_w.last_ms = fm1_ms;                                 /* any request keeps WATCH alive */

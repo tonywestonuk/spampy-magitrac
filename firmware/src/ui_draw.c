@@ -29,10 +29,8 @@ UI_SMALL static int32_t batt_level(void)                         /* ADC ch3 thre
 }
 /* charging (a USB host powers us; there is no charger status line): bars fill 1, 2, 3
  * every 0.6 s, so the header is redrawn twice a second at most; else the level */
-UI_SMALL static int32_t batt_shown(void)
+UI_SMALL static int32_t batt_shown(void)              /* (Magitrac build) the level: charging is the bolt (ui_studio.c) */
 {
-    if (usb.config && !usb.suspended)
-        return 1 + (int32_t)((fm1_ms / 600u) % 3u);
     return batt_level();
 }
 
@@ -45,13 +43,14 @@ UI_SMALL static void draw_head(void)
     uint32_t rec = (song.rec >> song.sel) & 1u ? 2u : song.rec != 0u;   /* 2 the selected track armed, 1 another */
     uint32_t sig = (uint32_t)song.playing * 3u + rec * 5u + (uint32_t)(song.octave + 8) * 11u + song.sel * 13131u +
                    (ui.msg_t ? str_hash(7u, ui.msg) : 0u) + (uint32_t)song.g[G_BPM] * 101u + (ui.bpm_t != 0) * 31u +
-                   (uint32_t)batt_shown() * 7777u + (usb.config && !usb.suspended) * 99991u + mlu.on * 7919u;
+                   (uint32_t)batt_shown() * 7777u + (uint32_t)CHG_SHOWN * 99991u + mlu.on * 7919u +
+                   (uint32_t)LK_SHOWN * 15485863u;
     if (!ui.force && sig == ui.head_sig)
         return;
     ui.head_sig = sig;
     cv_begin(240, H_HEAD, C_BLACK);
     if (ui.msg_t) {
-        cv_text(4, 1, &FONT_S, ui.msg, C_HI);
+        cv_text(4, 1, &FONT_S, ui_msg_flat(), C_HI);
         cv_blit(0, Y_HEAD);
         return;
     }
@@ -101,8 +100,14 @@ UI_SMALL static void draw_head(void)
         cv_rect(bx + 17, 6, 2, 5, C_GRAY);
         for (k = 0; k < lvl; k++)
             cv_rect(bx + 2 + k * 5, 6, 3, 5, lvl == 1 && batt_level() <= 1 ? C_WHITE : C_HI);
-        if (usb.config && !usb.suspended)
-            cv_text(bx - 37, 1, &FONT_S, "USB", RGB(0, 220, 232));
+        if (CHG_SHOWN)                                  /* (Magitrac build) plugged in (ui_studio.c): on the battery */
+            batt_bolt(bx + 5, 4, 1, RGB(255, 238, 0));
+        if (LK_SHOWN)
+            cv_text(bx - 46, 1, &FONT_S, "LINK", RGB(0, 220, 232));
+#if MG_BATTLOG
+        else if (burn_on)
+            cv_text(bx - 46, 1, &FONT_S, "BURN", RGB(255, 60, 40));
+#endif
     }
     cv_blit(0, Y_HEAD);
 }
@@ -529,7 +534,7 @@ UI_SMALL static uint32_t graph_signature(void)
     if (pg->graph == GR_SLOTS)                       /* (a checksum over each slot) */
         for (i = 0; i < 4u; i++)
             h ^= (uint32_t)project_used(i) << (20u + i);
-    if (pg->graph == GR_STEPS || pg->graph == GR_ROLL) {
+    if (MG_SEQ && (pg->graph == GR_STEPS || pg->graph == GR_ROLL)) {
         uint32_t ph = song.playing ? t->seq_idx : 0xFFFFu;
         if (pg->graph == GR_ROLL && ph / 16u != ui.bank)
             ph = 0xFFFFu;                            /* the roll shows the cursor's bank only */
@@ -637,18 +642,22 @@ UI_SMALL static uint32_t trk_level(uint32_t c)                /* LEVEL 0..127 (t
     return (uint32_t)(c == TRK_DRUM ? song.g[G_DRLVL] : trk[c].p[P_LEVEL]) & 127u;
 }
 
-UI_SMALL static void trk_short_name(uint32_t c, char *b)      /* the track's sound, b holds 13 */
+UI_SMALL static void trk_name_n(uint32_t c, char *b, unsigned n)   /* the track's sound, b holds n (>= 13) */
 {
     const track_t *t = &trk[c];
     const engine_t *e = ENGINES[t->eng_req % NENGINES];
     if (c == TRK_DRUM)
-        str_cpy(b, "DRUM", 13);
+        str_cpy(b, "DRUM", n);
     else if (user_of(t) < UP_SLOTS)
         up_name(user_of(t), b);
     else if (e->npresets)
-        { const preset_t *pr = preset_data(t->eng_req % NENGINES, t->preset % preset_logical_limit(t->eng_req)); str_cpy(b, pr ? pr->name : e->name, 13); }
+        { const preset_t *pr = preset_data(t->eng_req % NENGINES, t->preset % preset_logical_limit(t->eng_req)); str_cpy(b, pr ? pr->name : e->name, n); }
     else
-        str_cpy(b, e->name, 13);
+        str_cpy(b, e->name, n);
+}
+UI_SMALL static void trk_short_name(uint32_t c, char *b)      /* ... in 13 (12 letters) */
+{
+    trk_name_n(c, b, 13);
 }
 
 UI_SMALL static void draw_tracks(void)
@@ -952,12 +961,14 @@ static void draw_graph(void)
         case GR_LFO:
             graph_lfo(t, c);
             break;
+#if MG_SEQ
         case GR_STEPS:
             graph_steps(t, c);
             break;
         case GR_ROLL:
             graph_roll(t, c);
             break;
+#endif
         case GR_SCALE:
             graph_scale(t, c);
             break;
@@ -1349,7 +1360,7 @@ static void draw_columns(void)
         draw_column(3, "SAVE", "--", "", C_HI, -1, ICON_AUTO);
         return;
     }
-    if (cur_page()->scope == SC_STEP) {
+    if (MG_SEQ && cur_page()->scope == SC_STEP) {
         static const char *const TIME_N[3] = {"NOTE", "TIE", "REST"};
         const step_t *st = &TSEL->step[ui.cursor];
         char u[8];
@@ -1960,8 +1971,84 @@ static void pang_ball_draw(int x,int y,uint8_t s){int r=pang_radius(s);uint16_t 
 static void pang_draw(void){uint32_t pass,i,now=fm1_ms;pang_tick();if(!ui.force&&now-pang_draw_at<35u)return;pang_draw_at=now;for(pass=0;pass<2;pass++){cv_begin(240,120,RGB(4,2,29));cv_oy=pass?-120:0;cv_rect(0,0,240,240,RGB(4,2,29));for(i=0;i<25u;i++)cv_rect((int)((i*47u+9u)%238u),40+(int)((i*29u)%151u),2,2,i&1u?RGB(0,220,235):RGB(255,54,190));cv_rect(0,0,240,34,RGB(10,3,35));cv_text(5,1,&FONT_L,"NEON PANG",RGB(255,54,190));cv_text(164,3,&FONT_TINY,"LIVES",RGB(0,220,235));cv_text(164,17,&FONT_TINY,"SCORE",RGB(0,220,235));{char q[10];fmt_int(q,(int32_t)pang_lives);cv_text(205,3,&FONT_TINY,q,C_WHITE);fmt_int(q,(int32_t)pang_score);cv_text(205,17,&FONT_TINY,q,C_WHITE);}cv_rect(0,33,240,2,RGB(0,220,235));for(i=0;i<6u;i++)cv_line(120,183,(int)i*48-12,239,RGB(78,12,126));for(i=0;i<4u;i++)cv_line(0,188+(int)i*(int)i*4,239,188+(int)i*(int)i*4,RGB(48,13,99));for(i=0;i<PANG_BALLS;i++)if(pang_ball_on[i])pang_ball_draw(pang_bx[i],pang_by[i],pang_ball_sz[i]);if(pang_rope){cv_line(pang_x+12,225,pang_x+12,(int)pang_rope_y,RGB(255,224,95));cv_line(pang_x+10,(int)pang_rope_y+3,pang_x+12,(int)pang_rope_y,RGB(255,224,95));cv_line(pang_x+14,(int)pang_rope_y+3,pang_x+12,(int)pang_rope_y,RGB(255,224,95));}cv_rect(pang_x,226,25,6,RGB(0,220,235));cv_rect(pang_x+5,222,15,5,RGB(255,54,190));if(!pang_run||pang_over||pang_pause){cv_rect(22,103,196,55,RGB(10,3,38));cv_rect(22,103,196,2,RGB(255,54,190));cv_text(pang_pause?(240-text_w(&FONT_S,"PAUSED"))/2:67,111,&FONT_S,pang_over?"GAME OVER":pang_pause?"PAUSED":"NEON PANG",C_WHITE);cv_text(pang_pause?(240-text_w(&FONT_TINY,"PLAY TO RESUME"))/2:43,138,&FONT_TINY,pang_pause?"PLAY TO RESUME":"PLAY START KEY FIRE",RGB(0,220,235));}cv_blit(0,pass*120u);}cv_oy=0;}
 
 #endif /* MG_GAMES */
+#if MG_LINKTEST
+static char *lt_cat(char *d, const char *s) { while (*s) *d++ = *s++; *d = 0; return d; }
+static char *lt_num(char *d, uint32_t v) { fmt_int(d, (int32_t)v); return d + str_len(d); }
+static const char *const LT_BN[4] = {"-", "1M", "2M", "4M"};
+UI_SMALL static void lt_draw(void)                      /* the USB-C link test (linktest.c), 4 times a second */
+{
+    static uint32_t at;
+    static uint8_t first = 1;
+    uint32_t now = fm1_ms, pass, c = lt_combo, k, best[3] = {0, 1, 2}, j, lock = now - lt_good_ms < LT_DWELL_MS;
+    char t[48], *p;
+    if (!first && now - at < 250u)
+        return;
+    at = now;
+    if (!lt_done && (int32_t)(now - lt_end_ms) >= 0)
+        lt_done = 1;                                    /* the end: the counts stay until OCT- restarts */
+    if (first) {
+        lcd_fill(0, 0, 240, 240, C_BLACK);
+        first = 0;
+    }
+    for (j = 3; j < LT_NC; j++)                         /* per baud, the pin + mode that did best */
+        if (lt_st[j].good > lt_st[best[j % 3u]].good)
+            best[j % 3u] = j;
+    for (pass = 0; pass < 2u; pass++) {
+        cv_begin(240, 120, C_BLACK);
+        cv_oy = pass ? -120 : 0;
+        cv_text(4, 2, &FONT_M, "LINK TEST", C_WHITE);
+        if (lt_done) {
+            lt_cat(t, "DONE");
+        } else {
+            p = lt_num(t, (lt_end_ms - now) / 1000u);
+            lt_cat(p, " S");
+        }
+        cv_text(236 - text_w(&FONT_TINY, t), 8, &FONT_TINY, t, C_GRAY);
+        p = lt_cat(t, "NOW ");
+        p = lt_cat(p, LT_BN[1u + c % 3u]);
+        p = lt_cat(p, lt_pin(c) == 60u ? " D+ M" : " D- M");
+        p = lt_num(p, lt_mode(c));
+        lt_cat(p, lock ? " LOCKED" : " HUNTING");
+        cv_text(4, 34, &FONT_TINY, t, lock ? RGB(0, 230, 120) : C_AMB);
+        p = lt_cat(t, "SERVER SENDS ");
+        lt_cat(p, LT_BN[lt_srv_baud < 4u ? lt_srv_baud : 0u]);
+        cv_text(4, 54, &FONT_TINY, t, C_HI);
+        for (k = 0; k < 3u; k++) {                      /* per baud: its best pin + pad mode */
+            uint32_t b = best[k], g = lt_st[b].good;
+            p = lt_cat(t, LT_BN[1u + k]);
+            p = lt_cat(p, " GOOD ");
+            lt_num(p, g);
+            cv_text(4, 80 + (int32_t)k * 40, &FONT_M, t, g ? C_WHITE : C_DIM);
+            p = lt_cat(t, "BAD ");
+            p = lt_num(p, lt_st[b].bad);
+            p = lt_cat(p, " LOST ");
+            p = lt_num(p, lt_st[b].lost);
+            if (g) {
+                p = lt_cat(p, lt_pin(b) == 60u ? "  D+ M" : "  D- M");
+                lt_num(p, lt_mode(b));
+            }
+            cv_text(4, 104 + (int32_t)k * 40, &FONT_TINY, t, lt_st[b].bad || lt_st[b].lost ? C_AMB : C_GRAY);
+        }
+        p = lt_cat(t, "SENT BACK A ");                  /* frames sent on D-: the server counts what arrived */
+        p = lt_num(p, lt_tx_frames[0]);
+        p = lt_cat(p, " B ");
+        lt_num(p, lt_tx_frames[1]);
+        cv_text(4, 202, &FONT_TINY, t, lt_tx_cfg ? RGB(0, 230, 120) : C_GRAY);
+        cv_text(4, 222, &FONT_TINY, "OCT- RESTARTS", C_GRAY);
+        cv_oy = 0;
+        cv_blit(0, pass * 120u);
+    }
+}
+#endif
+
 UI_SMALL static void ui_draw(void)
 {
+#if MG_LINKTEST
+    if (lt_on) {
+        lt_draw();
+        return;
+    }
+#endif
     ui.frame++;
     pads_tick();
     if (rec_go) {                                       /* the take started: say so */
@@ -2021,7 +2108,7 @@ UI_SMALL static void ui_draw(void)
         lcd_fill(0, 0, 240, 240, C_BLACK);
         ui.force = 1;
     }
-    if ((rec_wait || ft_on) && !ui.menu && !on_song_page()) {   /* armed / free take */
+    if (MG_SEQ && (rec_wait || ft_on) && !ui.menu && !on_song_page()) {   /* armed / free take */
         rec_screen_draw();
         ui_timers();
         ui.force = 0;

@@ -60,3 +60,109 @@ FM1_INLINE uint32_t fm1_uart1_rx_take(void)
     FM1_UT1_CON0 |= 0x1400u;                           /* clear RPND / OTPND */
     return FM1_UT1_HRXCNT & 0xFFFFu;
 }
+
+/* (Magitrac build, link test) UART1 RX from any input-channel source (src: the 6-bit pin index; 60 USB D+ A, 61 D- A)
+ * at baud = 12 MHz / (div + 1), into the same kind of DMA ring; no pin set-up here (the caller configures the pad) */
+FM1_INLINE void fm1_uart1_link_init(volatile uint8_t *ring, uint32_t len, uint32_t src, uint32_t baud)
+{
+    FM1_UT1_CON0 = 0x3400u;                            /* off, pendings cleared */
+    FM1_UT1_CON1 = 0;
+    FM1_UM_CLK_CON1 = (FM1_UM_CLK_CON1 & ~(3u << 10)) | (1u << 10);
+    FM1_UM_IOMAP3 &= ~0x80u;
+    FM1_UM_IOMAP3 = (FM1_UM_IOMAP3 & ~0x70u) | (5u << 4);   /* UT1 RX = input ch 1 */
+    FM1_UM_IOMAP2 = (FM1_UM_IOMAP2 & ~0x3F00u) | ((src & 63u) << 8);
+    FM1_UT1_RXSADR = (uint32_t)(uintptr_t)ring;
+    FM1_UT1_RXEADR = (uint32_t)(uintptr_t)ring + len;
+    FM1_UT1_RXCNT = len;
+    FM1_UT1_BAUD = 48000000u / baud / 4u - 1u;
+    FM1_UT1_OTCNT = 60000u;
+    __asm__ volatile("csync" ::: "memory");
+    FM1_UT1_CON0 = 0x40u | 0x80u | 0x1000u | 0x400u;   /* RXDMA, RDC, clear R/OT; no IEs */
+    __asm__ volatile("csync" ::: "memory");
+    FM1_UT1_CON0 |= 1u;                                /* UTEN last */
+}
+
+/* (Magitrac build, link test) UART1 TX. From the AC79 SDK (uart.c / gpio.c bitcode): TXADR +0x14, TXCNT +0x18 (writing
+ * it starts the DMA), CON0 bit 15 TPND (done), bit 13 clears it. The pin is an output channel: IOMAP_CON1 [11:8]
+ * selects channel 0's signal (UART1 TX = 1), and the pin joins channel 0 with pull-up AND pull-down on, OUT 0, DIE 0 */
+#define FM1_UT1_TXADR  (*(volatile uint32_t *)0x12114u)
+#define FM1_UT1_TXCNT  (*(volatile uint32_t *)0x12118u)
+#define FM1_UM_IOMAP1  (*(volatile uint32_t *)0x51020u)   /* [11:8] output channel 0 signal */
+
+FM1_INLINE void fm1_uart1_tx_och0(void)
+{
+    FM1_UM_IOMAP3 &= ~0x80u;                           /* UT1 not on its fixed pins */
+    FM1_UM_IOMAP1 = (FM1_UM_IOMAP1 & ~0xF00u) | (1u << 8);
+}
+
+FM1_INLINE void fm1_uart1_tx_dma(const volatile void *p, uint32_t n)
+{
+    FM1_UT1_CON0 |= 0x2000u;                           /* clear TPND */
+    __asm__ volatile("csync" ::: "memory");            /* the buffer is written before the DMA reads it */
+    FM1_UT1_TXADR = (uint32_t)(uintptr_t)p;
+    FM1_UT1_TXCNT = n;
+}
+
+FM1_INLINE uint32_t fm1_uart1_tx_done(void) { return FM1_UT1_CON0 & 0x8000u; }
+
+/* (Magitrac build) the USB-C link to the Magitrac server on UART2 (src/link.c), so the TRS jack keeps UART1. From the
+ * AC79 SDK (uart.c / gpio.c bitcode): UART2 at 0x12200, the same registers as UART1; its RX takes input channel 2
+ * (IOMAP_CON3 [10:8] = channel + 4, IOMAP_CON2 [21:16] the pin index: 60 = USB D+ of pair A); its TX is output channel
+ * 0's signal 7 (IOMAP_CON1 [11:8]); IOMAP_CON3 bit 11 clear = not on its fixed pins. Proven on UART1 at 4 Mbaud in
+ * both directions (the link test); the clock is UART1's (CLK_CON1 [11:10] PLL48M, shared) */
+#define FM1_UT2_CON0   (*(volatile uint32_t *)0x12200u)
+#define FM1_UT2_CON1   (*(volatile uint32_t *)0x12204u)
+#define FM1_UT2_BAUD   (*(volatile uint32_t *)0x12208u)
+#define FM1_UT2_OTCNT  (*(volatile uint32_t *)0x12210u)
+#define FM1_UT2_TXADR  (*(volatile uint32_t *)0x12214u)
+#define FM1_UT2_TXCNT  (*(volatile uint32_t *)0x12218u)
+#define FM1_UT2_RXSADR (*(volatile uint32_t *)0x1221Cu)
+#define FM1_UT2_RXEADR (*(volatile uint32_t *)0x12220u)
+#define FM1_UT2_RXCNT  (*(volatile uint32_t *)0x12224u)
+#define FM1_UT2_HRXCNT (*(volatile uint32_t *)0x12228u)
+#ifndef FM1_UM_IOMAP1
+#define FM1_UM_IOMAP1  (*(volatile uint32_t *)0x51020u)   /* [11:8] output channel 0 signal */
+#endif
+
+FM1_INLINE void fm1_uart2_link_init(volatile uint8_t *ring, uint32_t len, uint32_t src, uint32_t baud)
+{
+    FM1_UT2_CON0 = 0x3400u;                            /* off, pendings cleared */
+    FM1_UT2_CON1 = 0;
+    FM1_UM_CLK_CON1 = (FM1_UM_CLK_CON1 & ~(3u << 10)) | (1u << 10);   /* (as UART1 has it) */
+    FM1_UM_IOMAP3 &= ~(1u << 11);
+    FM1_UM_IOMAP3 = (FM1_UM_IOMAP3 & ~(7u << 8)) | (6u << 8);         /* UT2 RX = input ch 2 */
+    FM1_UM_IOMAP2 = (FM1_UM_IOMAP2 & ~(0x3Fu << 16)) | ((src & 63u) << 16);
+    FM1_UT2_RXSADR = (uint32_t)(uintptr_t)ring;
+    FM1_UT2_RXEADR = (uint32_t)(uintptr_t)ring + len;
+    FM1_UT2_RXCNT = len;
+    FM1_UT2_BAUD = 48000000u / baud / 4u - 1u;
+    FM1_UT2_OTCNT = 60000u;
+    __asm__ volatile("csync" ::: "memory");
+    FM1_UT2_CON0 = 0x40u | 0x80u | 0x1000u | 0x400u;   /* RXDMA, RDC, clear R/OT; no IEs */
+    __asm__ volatile("csync" ::: "memory");
+    FM1_UT2_CON0 |= 1u;                                /* UTEN last */
+}
+
+FM1_INLINE void fm1_uart2_rx_take(void)
+{
+    FM1_UT2_CON0 |= 0x80u;
+    __asm__ volatile("csync" ::: "memory");
+    FM1_UT2_CON0 |= 0x1400u;                           /* clear RPND / OTPND (the ring is read by content) */
+}
+
+FM1_INLINE void fm1_uart2_tx_och0(void)
+{
+    FM1_UM_IOMAP3 &= ~(1u << 11);
+    FM1_UM_IOMAP1 = (FM1_UM_IOMAP1 & ~0xF00u) | (7u << 8);
+}
+
+FM1_INLINE void fm1_uart2_tx_dma(const volatile void *p, uint32_t n)
+{
+    FM1_UT2_CON0 |= 0x2000u;                           /* clear TPND */
+    __asm__ volatile("csync" ::: "memory");
+    FM1_UT2_TXADR = (uint32_t)(uintptr_t)p;
+    FM1_UT2_TXCNT = n;
+}
+
+FM1_INLINE uint32_t fm1_uart2_tx_done(void) { return FM1_UT2_CON0 & 0x8000u; }
+FM1_INLINE void fm1_uart2_off(void) { FM1_UT2_CON0 = 0x3400u; }

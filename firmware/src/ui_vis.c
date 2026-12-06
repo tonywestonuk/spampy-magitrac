@@ -59,7 +59,7 @@ static void vis_scope_synthwave(void)
     static uint8_t charging_was_on;
     static uint32_t charging_started;
     static const uint8_t SUN_FILL[4] = {0, 4, 7, 11};
-    int charging = usb.config && !usb.suspended;
+    int charging = CHG_SHOWN;                           /* (Magitrac build) any charger, not only a computer */
     uint32_t base, phase;
     cv_rect(0, 0, 240, 240, RGB(5, 2, 18));
     /* The first lit sunset band is always the measured battery level.  USB

@@ -444,9 +444,11 @@ static const page_t PAGES[] = {
     {"GLOBAL", FAM_GLO, SC_GLOBAL, GR_NONE, {G_BPM, G_SWING, G_CLOCK, G_TUNE}},
     {"MASTER", FAM_GLO, SC_GLOBAL, GR_NONE, {G_DUST, G_DUCK, G_FILT, G_ROLL}},
     {"SYSTEM", FAM_GLO, SC_GLOBAL, GR_NONE, {G_MIDI, G_SYNC, G_ROUTE, G_INFO}},
-    {"DRUMS", FAM_GLO, SC_GLOBAL, GR_NONE, {G_DRCH, G_DRLVL, G_DRREV, G_DRDLY}},   /* GM kit on MIDI ch 10 */
+    /* (Magitrac build) the tracks' MIDI channels are set on TRACKS (KNOB 1): no CH5 here or on MIDI 2, and MIDI (CH1-CH4)
+     * is hidden (page_shown; kept in the table so no page moves) */
+    {"DRUMS", FAM_GLO, SC_GLOBAL, GR_NONE, {0xFF, G_DRLVL, G_DRREV, G_DRDLY}},   /* GM kit on MIDI ch 10 */
     {"MIDI", FAM_GLO, SC_GLOBAL, GR_NONE, {G_CH1, G_CH2, G_CH3, G_CH4}},
-    {"MIDI 2", FAM_GLO, SC_GLOBAL, GR_NONE, {G_DRCH, G_ROUTE, G_CHOTH, G_MIDI}},
+    {"MIDI 2", FAM_GLO, SC_GLOBAL, GR_NONE, {0xFF, G_ROUTE, G_CHOTH, G_MIDI}},
     {"MIDI 3", FAM_GLO, SC_GLOBAL, GR_NONE, {G_BEND, 0xFF, 0xFF, 0xFF}},
     {"MIDI 4", FAM_GLO, SC_GLOBAL, GR_NONE, {G_FXCH, G_DRMAP, G_RMCH, G_CLKOUT}},   /* 2.7: the punch-in FX over MIDI */
 #if MG_TEXTURE
@@ -456,11 +458,17 @@ static const page_t PAGES[] = {
     {"PRESETS", FAM_SAVE, SC_GLOBAL, GR_BROWSE, {0xFF, 0xFF, 0xFF, 0xFF}},   /* browser: PRESETS knob / KNOB 1 */
     {"USER", FAM_SAVE, SC_GLOBAL, GR_USER, {0xFF, 0xFF, 0xFF, 0xFF}},       /* user presets: SLOT LOAD ERASE SAVE */
     {"SECTION", FAM_SAVE, SC_GLOBAL, GR_SLOTS, {G_SLOT, 0xFF, G_LOAD, G_SAVE}},   /* ("PROJECT" before 2.7) */   /* (KNOB 2: ERASE, 2.6: ui_input.c) */
+#if MG_SONG || MG_SEQ
     {"TOOLS", FAM_SAVE, SC_GLOBAL, GR_NONE, {G_CLRSEQ, G_INITSND, 0xFF, G_NEWPRJ}},
+#else
+    {"TOOLS", FAM_SAVE, SC_GLOBAL, GR_NONE, {0xFF, G_INITSND, 0xFF, 0xFF}},   /* (Magitrac build: no pattern, no project) */
+#endif
     {"ARP", FAM_ARP, SC_TRACK, GR_ARP, {P_AMODE, P_ARATE, P_AOCT, P_AGATE}},
     {"ARP 2", FAM_ARP, SC_TRACK, GR_NONE, {P_ASWING, P_APROB, P_AHOLD, P_AORDER}},
+#if MG_SEQ
     {"STEP", FAM_SEQ, SC_STEP, GR_ROLL, {0, 1, 2, 3}},
     {"PATTERN", FAM_SEQ, SC_TRACK, GR_STEPS, {P_SLEN, P_SDIV, P_SSWING, P_SGATE}},
+#endif
     {"SONG", FAM_SEQ, SC_SONG, GR_NONE, {0xFF, 0xFF, 0xFF, 0xFF}},
     {"TRACKS", FAM_TRK, SC_TRK, GR_TRK, {0, 1, 2, 3}},   /* REC button; TRACK LEVEL LEN PAN */
     {"DRUMS", FAM_TRK, SC_DRUM, GR_NONE, {0xFF,0xFF,0xFF,0xFF}},
@@ -489,6 +497,10 @@ static int page_shown(const page_t *pg)
         return 0;
     if (is_drum(TSEL) && pg->fam == FAM_LFO && pg->graph == GR_LFO)
         return 0;
+    if (!MG_SONG && (pg->graph == GR_SLOTS || pg->scope == SC_SONG))
+        return 0;                                        /* (Magitrac build: no sections, no song) */
+    if (pg->fam == FAM_GLO && pg->id[0] == G_CH1)
+        return 0;                                        /* (Magitrac build: GLO > MIDI, the channels: on TRACKS) */
     return pg->id[0] != P_FTYPE || (!is_drum(TSEL) && TSEL->eng_req % NENGINES == 0u);
 }
 

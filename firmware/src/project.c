@@ -583,11 +583,18 @@ static void proj_apply(const project_t *p, int all)
 }
 
 #ifndef PROJ_HOST
-#if FELUCCA_ARRANGER
+#if FELUCCA_ARRANGER && MG_SONG
 #include "arranger_scene.c"
+#elif FELUCCA_ARRANGER
+static uint32_t arrangement_ready(void) { return 0; }          /* (Magitrac build: no sections) */
+static uint32_t section_bars(uint32_t s) { (void)s; return 1; }
+static void arrangement_apply(uint32_t scene) { (void)scene; }
+static void song_backup(void) {}
+static void song_restore(void) {}
 #endif
 static uint8_t sec_dirty, song_dirty;           /* live sections / the song: in RAM, not yet in flash */
 #if FELUCCA_FLASH
+#if MG_SONG
 /* slot from flash into RAM (format 5, or an old one converted) */
 static union {
     project_t v6;
@@ -597,6 +604,14 @@ static union {
     project_v2_t v2;
     project_v1_t v1;
 } proj_tmp;
+#else
+/* (Magitrac build: no projects) the staging RAM of the user preset banks, the FM6 bank and a backup restore */
+static union {
+    up_bank_t ub;
+    uint8_t b[ST_PAYLOAD_MAX];
+    uint32_t align;
+} proj_tmp;
+#endif
 UI_SMALL static void *up_stage(void) { return &proj_tmp; }   /* upreset.c: a user preset bank staged for a write (sloop-lab) */
 
 /* Five full tracks exceed one ordinary 4 KiB project object.  This local
@@ -608,6 +623,7 @@ UI_SMALL static void *up_stage(void) { return &proj_tmp; }   /* upreset.c: a use
 #define PROJ_X_CAP (PROJ_X_COPY - ST_PAYLOAD_OFF)
 #define PROJ_X_TAG 0x53503634u                  /* "SP64": do not resume the broken pre-recovery five-track autosave */
 _Static_assert(sizeof(project_t) <= PROJ_X_CAP, "extended project storage capacity");
+#if MG_SONG
 UI_SMALL static uint32_t proj_x_base(uint32_t obj, uint32_t copy)
 {
     uint32_t n = obj == OBJ_AUTOSAVE ? 2u * ARR_SCENES + copy : 2u * (obj - OBJ_PROJECT0) + copy;
@@ -667,9 +683,11 @@ UI_SMALL static void proj_fetch(uint32_t slot)
     if (proj_x_load(OBJ_PROJECT0 + (slot % ARR_SCENES), q) != (int)sizeof *q)
         q->magic = 0;
 }
+#endif /* MG_SONG */
 #include "fm6_bank.c"                           /* the FM6 patch bank (eng_fm6.c PTCH B1..B27): staged in proj_tmp */
 #endif
 
+#if MG_SONG
 static const char *const SEC_NAME[ARR_SCENES] = {"A", "B", "C"};
 UI_SMALL static void project_save(uint32_t slot)
 {
@@ -763,13 +781,16 @@ UI_SMALL static void project_load(uint32_t slot)
     ui_say("LOADED SECTION ", SEC_NAME[slot]);
 }
 
+#endif /* MG_SONG */
 /* ---- the working project, kept in flash by itself: saved when it changed, the transport is stopped,
  * nothing sounds and the panel was not touched for AUTOSAVE_IDLE (a flash erase stops the audio for
  * ~50 ms: never while something plays); loaded at power-on (autosave_resume) */
 #define AUTOSAVE_IDLE 2500u                    /* ms without input */
 #define AUTOSAVE_GAP 20000u                    /* ms between two saves at least */
+#if MG_SONG
 static project_t autosave_buf __attribute__((section(".pool")));
 static uint32_t autosave_hash, autosave_ms, autosave_checked;
+#endif
 
 UI_SMALL static int audio_quiet(void)
 {
@@ -784,6 +805,7 @@ UI_SMALL static int audio_quiet(void)
     return 1;
 }
 
+#if MG_SONG
 UI_SMALL static void autosave_tick(void)                /* main loop */
 {
 #if FELUCCA_FLASH
@@ -827,6 +849,7 @@ UI_SMALL static void autosave_resume(void)              /* power-on: the project
         trk[n].engine = trk[n].eng_req;        /* (nothing sounds yet: no fade) */
 #endif
 }
+#endif /* MG_SONG */
 
 /* settings + learned panel table: one flash object. The flash copy wins at
  * boot (the .noinit copies are garbage after a power-off). */
@@ -919,6 +942,7 @@ UI_SMALL static void persist_boot(void)                    /* before settings_in
                 panel = old;
         }
     }
+#if MG_SONG
     {   /* projects: fill empty RAM slots from flash, so the slot list is right after power-on. A slot
          * still valid in RAM (a warm reset: an update, UPDATE MODE, a crash) may never have reached
          * flash (a live section stored while playing): marked to be written when quiet */
@@ -932,13 +956,18 @@ UI_SMALL static void persist_boot(void)                    /* before settings_in
                     sec_dirty |= (uint8_t)(1u << i);
             }
     }
+#endif
     dsu_boot();                                    /* SLOOP 2.5: the SYN kits (after the settings) */
     up_boot();                                     /* user presets */
     fm6_bank_boot();                               /* the FM6 patch bank (fm6_bank.c) */
 #endif
 }
 
+#if MG_SONG
 UI_SMALL static int project_used(uint32_t slot) { return slot < ARR_SCENES && proj_ok(&proj_slot[slot]); }
+#else
+UI_SMALL static int project_used(uint32_t slot) { (void)slot; return 0; }
+#endif
 
 #if FELUCCA_FLASH
 /* SLOOP 2.5: the settings object holds the SYN kits after persist_t (drum_synth.c dsu): firmware before 2.5 reads
@@ -1154,6 +1183,10 @@ UI_SMALL static uint32_t settings_restore(const void *raw, uint32_t n)
 /* slot 0..3 (n 0: empty), or 4: the working project (loaded now) */
 UI_SMALL static uint32_t project_restore(uint32_t slot, const void *raw, uint32_t n)
 {
+#if !MG_SONG
+    (void)slot, (void)raw, (void)n;
+    return 2;                                        /* (Magitrac build: no projects) */
+#else
     if (song.playing || transport_req)
         return 3;
     if (slot < ARR_SCENES && !n) {
@@ -1174,6 +1207,7 @@ UI_SMALL static uint32_t project_restore(uint32_t slot, const void *raw, uint32_
     memcpy(&proj_slot[slot], &autosave_buf, sizeof proj_slot[slot]);
     sec_dirty &= (uint8_t)~(1u << slot);
     return 0;
+#endif
 }
 #endif
 #if FELUCCA_ARRANGER
@@ -1193,6 +1227,7 @@ UI_SMALL static void arrangement_save(void)
 /* ---- live sections (SAVE + key, ui_layers.c). A section is a project slot (A..D = 1..4): stored into RAM
  * at once (playing too), written to flash once the transport is stopped and nothing sounds (an erase
  * stops the audio for ~50 ms); a song recorded with SONG REC is saved the same way. */
+#if MG_SONG
 UI_SMALL static void section_store(uint32_t s)
 {
     s %= ARR_SCENES;
@@ -1208,10 +1243,11 @@ UI_SMALL static void section_load(uint32_t s)                    /* stopped: the
     project_apply(&proj_slot[s]);
     live_sec = (int8_t)s;
 }
+#endif
 UI_SMALL static void sections_write(void)                        /* the dirty sections and song into flash */
 {
-    uint32_t i;
-#if FELUCCA_FLASH
+    uint32_t i = 0;
+#if FELUCCA_FLASH && MG_SONG
     if (flash_ok)
         for (i = 0; i < ARR_SCENES; i++)
             if (((sec_dirty >> i) & 1u) && proj_x_save(OBJ_PROJECT0 + i, &proj_slot[i]) == 0)
@@ -1230,7 +1266,7 @@ UI_SMALL static void sections_write(void)                        /* the dirty se
 UI_SMALL static void persist_flush_now(void)
 {
     sections_write();
-#if FELUCCA_FLASH
+#if FELUCCA_FLASH && MG_SONG
     if (flash_ok && !arrangement_clock.running) {     /* (a song playing: the tracks hold a section) */
         proj_capture(&autosave_buf);
         if (autosave_buf.sum != autosave_hash && proj_x_save(OBJ_AUTOSAVE, &autosave_buf) == 0)

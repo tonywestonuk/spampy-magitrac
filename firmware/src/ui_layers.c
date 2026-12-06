@@ -340,6 +340,8 @@ UI_SMALL static void layer_key(uint32_t layer, uint32_t k, uint32_t down)
     }
     switch (layer) {
     case LY_STEP:
+        if (!MG_SEQ)
+            return;                                     /* (Magitrac build: no steps) */
         if (w < 0) {                                    /* the first four black keys: pages 1..4 */
             static const int8_t PG[12] = {-1, 0, -1, 1, -1, 2, -1, -1, 3, -1, -1, -1};
             if (k < 12u && PG[k] >= 0 && (uint32_t)PG[k] * 16u < trk_len(TSEL))
@@ -357,6 +359,7 @@ UI_SMALL static void layer_key(uint32_t layer, uint32_t k, uint32_t down)
         return;
     }
     case LY_SONG: {                                     /* sections A..D: play, store; loop / song; SONG REC */
+#if MG_SONG
         char b[2] = {0, 0};
         if (w < 0)
             return;
@@ -415,6 +418,7 @@ UI_SMALL static void layer_key(uint32_t layer, uint32_t k, uint32_t down)
         } else if (w == 15) {
             studio_open(SC_SONG);
         }
+#endif
         return;
     }
     case LY_MIX:
@@ -442,6 +446,7 @@ UI_SMALL static void layer_key(uint32_t layer, uint32_t k, uint32_t down)
  * already asked for (the first), each for the bars of its pattern, looped; one tap was a plain jump */
 UI_SMALL static void chain_release(void)
 {
+#if MG_SONG
     uint32_t i;
     if (chain_taps >= 2u && song.playing && !arrangement_clock.running) {
         fm1_irq_off();
@@ -453,6 +458,7 @@ UI_SMALL static void chain_release(void)
         fm1_irq_on();
     }
     chain_taps = 0;
+#endif
 }
 /* "chain A B B C": the chain being built (SAVE held) or playing */
 UI_SMALL static void chain_sub(char *sub, uint32_t n)
@@ -506,6 +512,7 @@ UI_SMALL static void layer_knobs(uint32_t layer)
             else                                        /* the selected track's FILTER (2.4) */
                 t->p[P_TFLT] = (int16_t)clamp(t->p[P_TFLT] + accel(EN_K4, s, 127), -64, 63);
             break;
+#if MG_SEQ
         case LY_ERASE:
             if (k == 0u)
                 pattern_rotate(t, s);
@@ -514,10 +521,12 @@ UI_SMALL static void layer_knobs(uint32_t layer)
             else if (k == 2u)
                 pattern_transpose(t, s);
             break;
+#endif
         case LY_ROLL:
             if (k == 0u)
                 song.g[G_ROLL] = (int16_t)clamp(song.g[G_ROLL] + s, 0, 4);
             break;
+#if MG_SEQ
         case LY_STEP:
             if (ui.step_held) {                         /* SOUND / NOTE  LEVEL  RATCHET  NUDGE */
                 if (k == 0u && is_drum(t))
@@ -541,6 +550,7 @@ UI_SMALL static void layer_knobs(uint32_t layer)
                     ui.step_page = (uint8_t)((trk_len(t) - 1u) / 16u);
             }
             break;
+#endif
         case LY_SCALE:
             if (k == 0u) {
                 if (!is_drum(t))
@@ -824,6 +834,10 @@ UI_SMALL static void layer_screen_draw(void)
     }
     case LY_STEP: {                                     /* the 16 steps of the page */
         uint32_t len = trk_len(t), page = ui.step_page;
+        if (!MG_SEQ) {
+            str_cpy(sub, "no sequencer", sizeof sub);   /* (Magitrac build) */
+            break;
+        }
         for (i = 0; i < 16u; i++) {
             uint32_t idx = page * 16u + i, on, lv = LV_NORM, rt = 0;
             if (idx >= len) {
@@ -1003,6 +1017,10 @@ UI_SMALL static void layer_screen_draw(void)
         break;
     }
     case LY_SONG: {                                     /* A..D (playing lit, next one framed), store, modes */
+#if !MG_SONG
+        str_cpy(sub, "hold: save sound", sizeof sub);   /* (Magitrac build: no sections) */
+        col = C_WHITE;
+#else
         uint32_t ready = arrangement_ready();
         static const char *const SL[4] = {"A", "B", "C", "D"};
         col = C_WHITE;
@@ -1042,6 +1060,7 @@ UI_SMALL static void layer_screen_draw(void)
         str_cpy(tl[15].lab, "chain", 8);
         tl[15].bg = TE_G1;
         tl[15].fg = TE_G4;
+#endif
         break;
     }
     default:

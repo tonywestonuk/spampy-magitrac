@@ -116,3 +116,28 @@ FM1_INLINE uint32_t fm1_usb_sof_take(void)
     FM1_USB_CON0 |= 1u << 12;
     return 1;
 }
+
+/* (Magitrac build, link test) the USB pads as plain digital inputs for a UART RX (input channel 60-63): controller off,
+ * DP / DM inputs (bits 2, 3), digital input on (bits 9, 10), plus `extra`. The bits past those are undocumented here:
+ * bit 11 looks like the SDK's usb_iomode (fm1_usb_attach clears it for the PHY), bit 12 unknown; the test tries both */
+FM1_INLINE void fm1_usb_pads_input(uint32_t extra)
+{
+    FM1_USB_CON0 = 0;
+    FM1_USB_IO_CON0 = 0x0Cu | (1u << 9) | (1u << 10) | extra;
+}
+
+/* (Magitrac build, link test) D- (pad A) as output channel 0 (the bits, from the SDK's usb_* pin calls: OUT 0/1, DIR 2/3,
+ * pull-down 4/5, pull-up 6/7, DIE 9/10 for DP/DM; usb_iomode sets bits 8 and 11): output, pull-up + pull-down on,
+ * OUT 0, DIE 0; bit8 adds bit 8. off: D- back to an input, pulls off */
+FM1_INLINE void fm1_usb_dm_och0(uint32_t on, uint32_t bit8)
+{
+    uint32_t v = FM1_USB_IO_CON0;
+    if (on) {
+        v &= ~((1u << 3) | (1u << 1) | (1u << 10) | (1u << 8));
+        v |= (1u << 7) | (1u << 5) | (bit8 ? 1u << 8 : 0u);
+    } else {
+        v |= 1u << 3;
+        v &= ~((1u << 7) | (1u << 5) | (1u << 8));
+    }
+    FM1_USB_IO_CON0 = v;
+}

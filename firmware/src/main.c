@@ -99,6 +99,16 @@ void fm1_timer5_irq(void)
         t5_nested_ticks += fm1_ticks() - t0;
         return;
     }
+#if MG_LINKTEST
+    if (lt_on) {                                /* (Magitrac build) the link test: no USB, UART1 is its */
+        lt_poll();
+        owed = 0;
+        return;
+    }
+#endif
+#if MG_LINK
+    lk_poll();                                  /* (Magitrac build) the USB-C link: returns at once while off */
+#endif
     if (owed & 1u)
         usb_poll();
 #if FELUCCA_UART
@@ -180,7 +190,9 @@ UI_SMALL static void felucca_init(void)
     TDRUM->p[P_E1] = 1;                       /* KIT LOCK: new drum hits keep their source kit */
     song.sel = 0;
     song.master_q12 = 2048;
+#if MG_SONG
     autosave_resume();                        /* the project as it was left (project.c) */
+#endif
     song.g[G_SYNC] = (int16_t)lights_sync;    /* a setting of the FM-1 (panel.c) */
     song.g[G_MIDI] = (int16_t)lights_mout;
     song.g[G_ROUTE] = (int16_t)lights_min;
@@ -258,10 +270,24 @@ UI_SMALL static void fm1_main(void)
             bootguard_clear(&bootguard);     /* 30 s of this boot, even if TIMER4 survived reset */
         }
         {
-            int32_t b = fm1_adc_read(FM1_ADC_BATT);     /* battery: slow IIR */
+            /* battery: slow IIR.  (Magitrac build) kept in 1/32 counts: in whole ones, (b - raw) / 32 is 0 for any
+             * difference under 32, so the reading stuck anywhere within ~220 mV of the truth (a cell run down from
+             * the charger's 4.20 V still said 100 %) */
+            static int32_t batt_acc;
+            int32_t b = fm1_adc_read(FM1_ADC_BATT);
+            if (b > 0) {
+                batt_acc = batt_acc ? batt_acc + b - (batt_acc + 16) / 32 : b * 32;
+                song.batt_raw = (batt_acc + 16) / 32;
+                batt_chg_add(b, m);                     /* (Magitrac build) plugged in? (ui_studio.c) */
+            }
+#if MG_BATTLOG
             if (b > 0)
-                song.batt_raw = song.batt_raw ? song.batt_raw + (b - song.batt_raw) / 32 : b;
+                bl_add(b, m);
+#endif
         }
+#if MG_BATTLOG
+        burn_poll();                                    /* the battery burner, a slice (ui_studio.c) */
+#endif
         {
             int32_t a = fm1_adc_read(FM1_ADC_MASTER);
             if (a >= 0) {
@@ -313,6 +339,9 @@ UI_SMALL static void fm1_main(void)
         ed_service();                                   /* web editor SysEx */
         ota_service();                                  /* M-UPGRADE handshake */
         if (usb.ota_req) {                              /* M-UPGRADE upgrade command */
+#if MG_BATTLOG
+            burn_stop();
+#endif
             usb.ota_req = 0;
             panic_req = (1u << NTRK) - 1u;               /* every track (bit per track) */
 #if FELUCCA_ARRANGER
@@ -349,7 +378,9 @@ UI_SMALL static void fm1_main(void)
         ui_leds();
         ui_draw();
         felucca_dbg.stage = 8;
+#if MG_SONG
         autosave_tick();                                /* the working project into flash, when quiet */
+#endif
 #if FELUCCA_ARRANGER
         sections_flush();                               /* live sections / the recorded song, when quiet */
 #endif

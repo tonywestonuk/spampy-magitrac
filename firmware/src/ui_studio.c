@@ -6,8 +6,10 @@
  * LAYERS (a function button held: what the 16 white keys and the knobs do now), HOLD (a hold to
  * confirm: clear, save), REC (armed / free take). Every band is drawn into the canvas only when its
  * signature changed. */
-static uint8_t drum_page, drum_lane, drum_cursor;   /* drum_page: 0 GRID, 1 KIT, 2 SOUND (2.7: a sound's TUNE, DECAY) */
+#define DP_FIRST (MG_SEQ ? 0u : 1u)       /* (Magitrac build: no GRID, no sequencer: KIT and SOUND) */
+static uint8_t drum_page = DP_FIRST, drum_lane, drum_cursor;   /* drum_page: 0 GRID, 1 KIT, 2 SOUND (2.7: a sound's TUNE, DECAY) */
 static void trk_short_name(uint32_t c, char *b);
+static void trk_name_n(uint32_t c, char *b, unsigned n);
 UI_SMALL static int on_drum_page(void) { return !ui.home && cur_page()->scope == SC_DRUM; }
 
 /* ---------------------------------------------------------------- style --- */
@@ -155,25 +157,60 @@ static int32_t te_audiowide_w(const char *s)
     for (; *s; s++) w += aw_width[te_audiowide_index(*s)] * 2;
     return w;
 }
-static int32_t te_arcade_l(int32_t x, int32_t y, const char *s, uint16_t c)
+/* (Magitrac build) ... drawn only between x0 and x1 (a glyph across either edge: the part inside), for a name
+ * that scrolls through a window; returns the pen, as te_arcade_l */
+static int32_t te_arcade_clip(int32_t x, int32_t y, const char *s, uint16_t c, int32_t x0, int32_t x1)
 {
     int32_t pen = x;
     for (; *s; s++) {
         uint32_t gi = te_audiowide_index(*s), w = aw_width[gi], row, col;
-        for (row = 0; row < 10u; row++)
-            for (col = 0; col < w; col++) {
-                uint32_t pi = aw_off[gi] + row * w + col;
-                uint32_t wi = pi >> 5, shift = 24u - (((pi >> 3) & 3u) * 8u);
-                uint8_t v = (uint8_t)(aw_pixels[wi] >> shift);
-                if ((v >> (7u - (pi & 7u))) & 1u) cv_rect(pen + (int32_t)col * 2, y + (int32_t)row * 2, 2, 2, c);
-            }
+        if (pen < x1 && pen + (int32_t)w * 2 > x0)
+            for (row = 0; row < 10u; row++)
+                for (col = 0; col < w; col++) {
+                    uint32_t pi = aw_off[gi] + row * w + col;
+                    uint32_t wi = pi >> 5, shift = 24u - (((pi >> 3) & 3u) * 8u);
+                    uint8_t v = (uint8_t)(aw_pixels[wi] >> shift);
+                    if ((v >> (7u - (pi & 7u))) & 1u) {
+                        int32_t a = pen + (int32_t)col * 2, e = a + 2;
+                        if (a < x0) a = x0;
+                        if (e > x1) e = x1;
+                        if (a < e) cv_rect(a, y + (int32_t)row * 2, e - a, 2, c);
+                    }
+                }
         pen += (int32_t)w * 2;
     }
     return pen;
 }
+static int32_t te_arcade_l(int32_t x, int32_t y, const char *s, uint16_t c)
+{
+    return te_arcade_clip(x, y, s, c, 0, 240);   /* (a canvas is never wider: no clip but its own) */
+}
 static void te_text_c(int32_t cx, int32_t y, const char *s, uint16_t c)   /* centred on cx */
 {
     cv_text(cx - text_w(&FONT_TINY, s) / 2, y, &FONT_TINY, s, c);
+}
+/* a message over the dial strip: a white bar. (Magitrac build) "LEFT" TAB "RIGHT" (say_prog): two rows in the track
+ * names' font, the first left-justified, the second right-justified; TAB "TEXT" (a leading TAB): one row in that
+ * font, centred (SET MIDI CHN; it must fit, 228 px) */
+UI_SMALL static void te_msg_bar(int32_t y0)
+{
+    const char *tab = ui.msg;
+    while (*tab && *tab != '\t')
+        tab++;
+    if (ui.msg[0] == '\t') {
+        cv_rect(0, 10, 240, 32, C_WHITE);
+        te_arcade_l((240 - te_audiowide_w(ui.msg + 1)) / 2, 16, ui.msg + 1, C_BLACK);
+    } else if (*tab) {
+        char l[sizeof ui.msg];
+        str_cpy(l, ui.msg, (uint32_t)(tab - ui.msg) + 1u);
+        cv_rect(0, 1, 240, 54, C_WHITE);
+        te_arcade_l(6, 5, l, C_BLACK);
+        te_arcade_l(234 - te_audiowide_w(tab + 1), 31, tab + 1, C_BLACK);
+    } else {
+        cv_rect(0, 10, 240, 32, C_WHITE);
+        cv_text((240 - text_w(&FONT_TINY, ui.msg)) / 2, 18, &FONT_TINY, ui.msg, C_BLACK);
+    }
+    cv_blit(0, (uint32_t)y0);
 }
 /* the dial strip: KNOB 1..4, label + value under each (a dial with no label: an empty column); a
  * message replaces it */
@@ -191,9 +228,7 @@ UI_SMALL static void te_dials(int32_t y0, const char *const lab[4], const char *
     *cache = sig;
     cv_begin(240, ui.msg_t ? 240u - (uint32_t)y0 : 40u, C_BLACK);
     if (ui.msg_t) {                                     /* a message: a white bar */
-        cv_rect(0, 10, 240, 32, C_WHITE);
-        cv_text((240 - text_w(&FONT_TINY, ui.msg)) / 2, 18, &FONT_TINY, ui.msg, C_BLACK);
-        cv_blit(0, (uint32_t)y0);
+        te_msg_bar(y0);
         return;
     }
     for (k = 0; k < 4u; k++) {
@@ -225,9 +260,7 @@ UI_SMALL static void te_dials5(int32_t y0, const char *const lab[5], const char 
     *cache = sig;
     cv_begin(240, ui.msg_t ? 240u - (uint32_t)y0 : 40u, C_BLACK);
     if (ui.msg_t) {
-        cv_rect(0, 10, 240, 32, C_WHITE);
-        cv_text((240 - text_w(&FONT_TINY, ui.msg)) / 2, 18, &FONT_TINY, ui.msg, C_BLACK);
-        cv_blit(0, (uint32_t)y0);
+        te_msg_bar(y0);
         return;
     }
     for (k = 0; k < 5u; k++) {
@@ -294,11 +327,12 @@ UI_SMALL static int32_t batt_level(void);
 UI_SMALL static int32_t batt_shown(void);
 /* (Magitrac build) draw_head's 3-bar battery at double size, in the tracks header's corner where the selected
  * track and its step length were: the sequencing is Magitrac's, the battery is what's worth seeing on stage */
-/* (Magitrac build) the charge as a percentage, from the battery's voltage (the FM-1 has no fuel gauge).  ADC ch3
- * taken as half the cell against 3.3 V, 6.45 mV a count (the bars' 531 / 561 / 591 are then 3.43 / 3.62 / 3.81 V:
- * round numbers, so likely right; the USB query F0 7D 4D 47 02 F7 returns the raw reading to check it), through a
- * Li-ion resting-voltage curve, in 5 % steps.  -1 before the first reading */
-#define MG_BATT_FS_MV 6600
+/* (Magitrac build) the charge as a percentage, from the battery's voltage (the FM-1 has no fuel gauge), through a
+ * Li-ion resting-voltage curve, in 5 % steps.  ADC ch3 counts 6.96 mV of cell each: measured 2026-12-05 (the USB
+ * query F0 7D 4D 47 02 F7 returns the raw reading) as 601 with the cell charged full on USB, taken as 4.18 V.  The
+ * first guess, half the cell against 3.3 V, read 7 % low (a full cell showed 60 %).  The bars' 531 / 561 / 591 are
+ * then 3.69 / 3.90 / 4.11 V.  -1 before the first reading */
+#define MG_BATT_FS_MV 7115
 UI_SMALL static int32_t batt_pct(void)
 {
     static const uint16_t MV[11] = {3400, 3680, 3740, 3770, 3790, 3820, 3870, 3920, 3980, 4060, 4200};   /* 0, 10 .. 100 % */
@@ -310,10 +344,176 @@ UI_SMALL static int32_t batt_pct(void)
             return i ? ((i - 1) * 10 + (mv - MV[i - 1]) * 10 / (MV[i] - MV[i - 1]) + 2) / 5 * 5 : 0;
     return 100;
 }
+static uint8_t batt_chg;                            /* (Magitrac build) plugged in, from the voltage (batt_chg_add) */
+#if MG_BATTLOG
+/* (Magitrac build) the battery's last 2 minutes, a slot a second, for the USB query F0 7D 4D 47 02 01 F7 (editor.c,
+ * tools/fm1_batt.py log): plugged into a computer the cell reads what the charger makes of it, and this keeps what it
+ * read just before.  A slot: the mean of that second's readings (x4), the lowest and the highest, and what USB and the
+ * link were doing (bl_f: 1 a computer has us, 2 USB suspended, 4 USB running, 8 the link up, 16 the burner on, 32 the
+ * voltage says plugged in) */
+#define BL_N 120u
+static uint32_t bl_v[BL_N];                         /* mean x4 [11:0], lowest [21:12], highest [31:22] */
+static uint8_t bl_f[BL_N];
+static uint32_t bl_w;                               /* slots written */
+static uint32_t bl_sum, bl_cnt, bl_lo = 1023u, bl_hi, bl_t;
+static uint8_t burn_on;                             /* the battery burner (below) */
+static void bl_add(int32_t b, uint32_t now)         /* (main loop) every battery reading */
+{
+    uint32_t i;
+    if (!bl_t)
+        bl_t = now ? now : 1u;
+    bl_sum += (uint32_t)b;
+    bl_cnt++;
+    if ((uint32_t)b < bl_lo)
+        bl_lo = (uint32_t)b;
+    if ((uint32_t)b > bl_hi)
+        bl_hi = (uint32_t)b;
+    if (now - bl_t < 1000u)
+        return;
+    i = bl_w % BL_N;
+    bl_v[i] = (((bl_sum * 4u + bl_cnt / 2u) / bl_cnt) & 0xFFFu) | (bl_lo & 0x3FFu) << 12 | (bl_hi & 0x3FFu) << 22;
+    bl_f[i] = (uint8_t)((usb.config ? 1u : 0u) | (usb.suspended ? 2u : 0u) | (usb.up ? 4u : 0u) | (LK_SHOWN ? 8u : 0u) |
+                        (burn_on ? 16u : 0u) | (batt_chg ? 32u : 0u));
+    bl_w++;
+    bl_t += 1000u;
+    if (now - bl_t >= 1000u)                        /* a stall: start afresh, not a slot a pass */
+        bl_t = now;
+    bl_sum = bl_cnt = bl_hi = 0;
+    bl_lo = 1023u;
+}
+/* the reply: frames of up to 20 slots, oldest first: F0 7D 4D 47 02 01 frame frames count, then 7 bytes a slot (mean x4,
+ * lowest, highest: each as 2 7-bit groups, low first; the flags), F7 */
+static void bl_send(void)
+{
+    uint8_t r[10u + 20u * 7u];
+    uint32_t n = bl_w < BL_N ? bl_w : BL_N, first = bl_w - n, frames = n ? (n + 19u) / 20u : 1u, k, j, c, v, p;
+    for (k = 0; k < frames; k++) {
+        c = n - k * 20u < 20u ? n - k * 20u : 20u;
+        p = 0;
+        r[p++] = 0xF0u, r[p++] = 0x7Du, r[p++] = 0x4Du, r[p++] = 0x47u, r[p++] = 0x02u, r[p++] = 0x01u;
+        r[p++] = (uint8_t)k, r[p++] = (uint8_t)frames, r[p++] = (uint8_t)c;
+        for (j = 0; j < c; j++) {
+            uint32_t s = (first + k * 20u + j) % BL_N;
+            v = bl_v[s];
+            r[p++] = (uint8_t)(v & 0x7Fu), r[p++] = (uint8_t)((v >> 7) & 0x1Fu);
+            r[p++] = (uint8_t)((v >> 12) & 0x7Fu), r[p++] = (uint8_t)((v >> 19) & 0x07u);
+            r[p++] = (uint8_t)((v >> 22) & 0x7Fu), r[p++] = (uint8_t)((v >> 29) & 0x07u);
+            r[p++] = (uint8_t)(bl_f[s] & 0x7Fu);
+        }
+        r[p++] = 0xF7u;
+        if (ota_wire_send(r, p))
+            return;
+    }
+}
+
+/* (Magitrac build) the battery burner, to run the cell down for the meter (tools/fm1_batt.py burn / stop): every key
+ * and button lit, the screen redrawn without a pause (the LCD's SPI and DMA kept busy), and 2 ms of multiplying a
+ * main-loop pass (both cores spin at 360 MHz anyway: the work adds what its switching costs).  In RAM only: a restart
+ * ends it.  A slice a pass, so USB, the panel and the watchdog all keep their turns; and it ends at any button or key,
+ * any SysEx from a computer that isn't the battery's (the installer's first word: an update gets the whole loop), an
+ * update request, the cell at 3.50 V, or 8 hours */
+#define BURN_MIN_RAW 503u                           /* 3.50 V at MG_BATT_FS_MV */
+#define BURN_MAX_MS (8u * 3600u * 1000u)
+static uint32_t burn_t0;
+static uint32_t burn_buf[128];
+static volatile uint32_t burn_sink;
+static void burn_stop(void)
+{
+    if (!burn_on)
+        return;
+    burn_on = 0;
+    fm1_led_all = 0;
+    ui.force = 1;
+}
+static void burn_start(void)
+{
+    burn_on = 1;
+    burn_t0 = fm1_ms;
+    fm1_led_all = 1;
+    ui.force = 1;
+}
+static void burn_poll(void)                         /* (main loop) */
+{
+    uint32_t t, x, i;
+    if (!burn_on)
+        return;
+    if (fm1_in.buttons || fm1_in.notes || (song.batt_raw > 0 && (uint32_t)song.batt_raw < BURN_MIN_RAW) ||
+        fm1_ms - burn_t0 >= BURN_MAX_MS) {
+        burn_stop();
+        return;
+    }
+    ui.force = 1;
+    t = fm1_ms;
+    x = burn_sink;
+    do {
+        for (i = 0; i < 128u; i++) {
+            x = x * 1664525u + 1013904223u;
+            burn_buf[i] ^= x;
+            x += burn_buf[(i * 37u) & 127u];
+        }
+    } while (fm1_ms - t < 2u);
+    burn_sink = x;
+}
+#endif
+
+/* (Magitrac build) plugged in or not, from the voltage: the FM-1 has no line that says so.  At 4.19 V and up only a
+ * charger is holding the cell (full and on its own it reads ~4.14 V under the FM-1's load): plugged in.  Below that, a
+ * charger's current lifts the reading (~45 mV the moment it is plugged in, then a slow climb: switched on while
+ * charging, only the climb) and it falls back when it is pulled.  So each second the level is set against the level
+ * 10 s before, each the mean of 10 s of readings (one second's mean wanders ~1 mV): up 1 mV or more, plugged in; down
+ * as much, not; between (the same), as it was.  A computer on USB says so outright.  Shown as a bolt by the battery
+ * (CHG_SHOWN); the bars are just the level */
+#define CHG_FULL_MV 4190u
+#define CHG_STEP 5                                  /* 1 mV in 1/32 counts (6.955 mV a count at MG_BATT_FS_MV) */
+#define CHG_N 20u
+#define CHG_SHOWN (batt_chg || (usb.config && !usb.suspended))
+static int32_t chg_hist[CHG_N];                     /* a second's mean in 1/32 counts, the newest at (chg_n - 1) % CHG_N */
+static uint32_t chg_n, chg_sum, chg_cnt, chg_t;
+static void batt_chg_add(int32_t b, uint32_t now)   /* (main loop) every battery reading */
+{
+    int32_t m, d;
+    if (!chg_t)
+        chg_t = now ? now : 1u;
+    chg_sum += (uint32_t)b;
+    chg_cnt++;
+    if (now - chg_t < 1000u)
+        return;
+    m = (int32_t)(chg_sum / chg_cnt * 32u + ((chg_sum % chg_cnt) * 32u + chg_cnt / 2u) / chg_cnt);
+    chg_sum = chg_cnt = 0;
+    chg_t += 1000u;
+    if (now - chg_t >= 1000u)
+        chg_t = now;
+    chg_hist[chg_n % CHG_N] = m;
+    chg_n++;
+    if ((uint32_t)m * MG_BATT_FS_MV / (1023u * 32u) >= CHG_FULL_MV) {
+        batt_chg = 1;
+    } else if (chg_n >= CHG_N) {
+        uint32_t k;
+        d = 0;                                      /* 10 x (the last 10 s's mean - the 10 s before's) */
+        for (k = 0; k < 10u; k++)
+            d += chg_hist[(chg_n - 1u - k) % CHG_N] - chg_hist[(chg_n - 11u - k) % CHG_N];
+        if (d >= 10 * CHG_STEP)
+            batt_chg = 1;
+        else if (d <= -10 * CHG_STEP)
+            batt_chg = 0;
+    }
+}
+/* a lightning bolt, 6 x 9 cells of s pixels, edged in black: it sits on the battery, over the bars */
+UI_SMALL static void batt_bolt(int32_t x, int32_t y, int32_t s, uint16_t col)
+{
+    static const uint8_t BOLT[9] = {0x03, 0x06, 0x0C, 0x18, 0x3F, 0x06, 0x0C, 0x18, 0x30};
+    static const int8_t OX[5] = {-1, 1, 0, 0, 0}, OY[5] = {0, 0, -1, 1, 0};
+    int32_t r, c, o;
+    for (o = 0; o < 5; o++)
+        for (r = 0; r < 9; r++)
+            for (c = 0; c < 6; c++)
+                if ((BOLT[r] >> (5 - c)) & 1u)
+                    cv_rect(x + c * s + OX[o], y + r * s + OY[o], s, s, o < 4 ? C_BLACK : col);
+}
+
 UI_SMALL static void te_battery(int32_t bx, int32_t y)
 {
     int32_t lvl = batt_shown(), k, pct = batt_pct();
-    int host = usb.config && !usb.suspended;            /* charging from a computer: the cell reads high */
     char b[8];
     cv_rect(bx, y, 34, 2, C_GRAY);
     cv_rect(bx, y + 16, 34, 2, C_GRAY);
@@ -322,16 +522,29 @@ UI_SMALL static void te_battery(int32_t bx, int32_t y)
     cv_rect(bx + 34, y + 4, 4, 10, C_GRAY);
     for (k = 0; k < lvl; k++)
         cv_rect(bx + 4 + k * 10, y + 4, 6, 10, lvl == 1 && batt_level() <= 1 ? C_WHITE : C_HI);
+    if (CHG_SHOWN)
+        batt_bolt(bx + 11, y, 2, RGB(255, 238, 0));     /* on the battery */
     b[0] = 0;
-    if (host)
-        str_cpy(b, "USB", sizeof b);
-    else if (pct >= 0) {
+    if (pct >= 0) {
         fmt_int(b, pct);
         str_cpy(b + str_len(b), "%", sizeof b - str_len(b));
     }
-    if (b[0])                                           /* right-aligned to the icon, as big as the BPM */
-        cv_text(bx - 6 - text_w(&FONT_L, b), 4, &FONT_L, b, host ? RGB(0, 220, 232) : C_WHITE);
+    if (b[0])                                           /* right-aligned to the icon, about its height */
+        cv_text(bx - 6 - text_w(&FONT_S, b), y - 2, &FONT_S, b, C_WHITE);
 }
+
+/* (Magitrac build) the tracks screen's header: BPM, LINK / BURN, the battery, no taller than they are (the rows
+ * follow it up; the 10 rows given back go below them, above the dials) */
+#define TE_HEAD_TRACKS 30u
+#define TE_ROW_H 30u                                   /* a track's row (five of them, then the dials) */
+#define TE_NAME_X 50                                   /* where a row's name starts (after its MIDI channel) */
+#define TE_NOTE_MS 100u          /* a note on in: the yellow line before its channel's number, this long */
+#define TE_NOTE_X 6              /* (2 px clear of the selected row's bar, x 0..3, and of a 2-digit number's ink, x 10..) */
+#define TE_NOTE_Y 5u             /* (the number's ink rows) */
+#define TE_NOTE_W 2u
+#define TE_NOTE_H 20u
+#define TE_NOTE_COL RGB(255, 255, 0)
+#define TE_DIALS_Y 184u
 
 /* the header of the live screens: BPM, transport, the loop position, the beat lights, REC */
 UI_SMALL 
@@ -343,22 +556,29 @@ static void te_header(const char *title, uint16_t tc, uint32_t *cache)
                                (playing ? beat * 131u + TSEL->seq_idx * 7919u : 0u) + (uint32_t)song.g[G_CLOCK] * 77u +
                                arrangement_enabled * 5u + (ui.bpm_t != 0) * 104729u + song.solo * 37u, title);
     if (str_eq(title, "tracks"))
-        sig = sig * 31u + (uint32_t)batt_shown() * 7777u + (usb.config && !usb.suspended) * 99991u +
-              (uint32_t)(batt_pct() + 1) * 104723u;
+        sig = sig * 31u + (uint32_t)batt_shown() * 7777u + (uint32_t)CHG_SHOWN * 99991u +
+              (uint32_t)(batt_pct() + 1) * 104723u + (uint32_t)LK_SHOWN * 15485863u;
     sig = sig * 31u + tc;
     if (!ui.force && sig == *cache)
         return;
     *cache = sig;
-    cv_begin(240, 40, C_BLACK);
     if (str_eq(title, "tracks")) {
-        fmt_int(b, song.g[G_BPM]);
-        cv_text(4, 4, &FONT_L, b, ui.bpm_t ? C_WHITE : TE_G4);
-        cv_text(56, 14, &FONT_TINY, "BPM", RGB(255, 238, 0));
-        te_battery(200, 11);                            /* (no PLAY / STOP: the FM-1's play button flashes) */
-        cv_rect(0, 39, 240, 1, TE_G1);
+        cv_begin(240, TE_HEAD_TRACKS, C_BLACK);
+        fmt_int(b, song.g[G_BPM]);                      /* the battery's size and level: ink rows 9..23, as its % */
+        cv_text(4, 6, &FONT_S, b, ui.bpm_t ? C_WHITE : TE_G4);
+        cv_text(4 + text_w(&FONT_S, b) + 4, 12, &FONT_TINY, "BPM", RGB(255, 238, 0));   /* on the digits' baseline */
+        if (LK_SHOWN)                                   /* (Magitrac build) the server's MIDI on the USB-C link */
+            cv_text(92, 12, &FONT_TINY, "LINK", RGB(0, 220, 232));   /* (on the digits' baseline too) */
+#if MG_BATTLOG
+        if (burn_on)                                    /* (the burner redraws every pass: no signature needed) */
+            cv_text(92, 1, &FONT_TINY, "BURN", RGB(255, 60, 40));
+#endif
+        te_battery(200, 8);                            /* (no PLAY / STOP: the FM-1's play button flashes) */
+        cv_rect(0, TE_HEAD_TRACKS - 1u, 240, 1, TE_G1);
         cv_blit(0, 0);
         return;
     }
+    cv_begin(240, 40, C_BLACK);
     fmt_int(b, song.g[G_BPM]);
     cv_text(4, 4, &FONT_L, b, ui.bpm_t ? C_WHITE : TE_G4);
     cv_text(4 + text_w(&FONT_L, b) + 4, 20, &FONT_TINY, "bpm", TE_G3);
@@ -391,89 +611,129 @@ UI_SMALL static void swing_str(char *b, int32_t v)            /* 0 straight .. 1
     fmt_int(b, clamp(v, 0, 100));
 }
 
+/* (Magitrac build) the selected track's name, when too long for its row: still for 1 s, then it scrolls left until
+ * its end shows, holds there 1 s, jumps back to its start and goes again.  Only its strip is redrawn as it moves
+ * (a 196 x 20 blit at each pixel step, NM_PX_S a second).  Unselected, a long name is cut at a whole letter. */
+#define NM_HOLD_MS 1000u
+#define NM_PX_S 40u
+static uint32_t nm_key, nm_t0;                     /* the name scrolling (its track + text) and when it arrived */
+static int32_t nm_shown = -1;                      /* where it was drawn */
+
+UI_SMALL static int32_t nm_offset(uint32_t key, int32_t over)   /* over: the pixels past its window (> 0) */
+{
+    uint32_t scroll = (uint32_t)over * 1000u / NM_PX_S, t;
+    if (key != nm_key) {
+        nm_key = key;
+        nm_t0 = fm1_ms;
+    }
+    t = (fm1_ms - nm_t0) % (NM_HOLD_MS * 2u + scroll);
+    if (t < NM_HOLD_MS)
+        return 0;
+    t -= NM_HOLD_MS;
+    return t >= scroll ? over : (int32_t)(t * NM_PX_S / 1000u);
+}
+
 UI_SMALL 
 static void studio_tracks_draw(void)
 {
+    /* (Magitrac build: no sequencer, so no steps, loop range or STEP knob) all five tracks, a 30 px row each: its MIDI
+     * channel (seq.c TRK_CH, knob 1 sets it; "-" = OFF) with a yellow line before it for TE_NOTE_MS after a note on
+     * comes in on that channel, the name (scrolling when selected and too long) and REC / SOLO / MUTE at its right end */
     static uint32_t head, rows[NTRK], footer;
-    uint32_t slot, j, first = song.sel & ~1u;
-    if (first + 1u >= NTRK)
-        first = NTRK - 2u;                       /* track 4 + drums; never read a sixth track */
+    static uint8_t lit_shown[NTRK];
+    uint32_t i, scrolling = 0;
     te_header("tracks", TE_G3, &head);
-    for (slot = 0; slot < 2u; slot++) {
-        uint32_t i = first + slot;
+    for (i = 0; i < NTRK; i++) {
         track_t *t = &trk[i];
         char b[24];
-        uint32_t selected = song.sel == i, len = (uint32_t)clamp(t->p[P_SLEN], 1, 64);
+        uint32_t selected = song.sel == i, y = TE_HEAD_TRACKS + i * TE_ROW_H;
+        uint32_t rh = i + 1u < NTRK ? TE_ROW_H : TE_DIALS_Y - y;      /* (the last: down to the dials) */
         uint32_t level = i == TRK_DRUM ? song.g[G_DRLVL] : t->p[P_LEVEL];
-        uint32_t silent = trk_silent(t) || !level, pos = t->seq_idx % len, rec = (song.rec >> i) & 1u;
-        uint32_t solo = (song.solo >> i) & 1u, bank = song.playing ? pos / 16u : ui.bank, h;
+        uint32_t silent = trk_silent(t) || !level, rec = (song.rec >> i) & 1u;
+        uint32_t solo = (song.solo >> i) & 1u, h, ch = (uint32_t)song.g[TRK_CH[i]] & 31u;
         uint16_t col = TE_COL[i < 4u ? i : 3u];
+        const char *st = rec ? "REC" : solo ? "SOLO" : silent ? "MUTE" : 0;
+        int32_t end = st ? 236 - text_w(&FONT_TINY, st) - 6 : 232;      /* the name's right edge */
+        int32_t room = end - TE_NAME_X - (t->user ? 22 : 0), off;     /* (a saved copy: its red dot after it) */
         if (i == TRK_DRUM) {
             str_cpy(b, DRUM_KIT_NAMES[drum_kit()], sizeof b);
         } else {
-            trk_short_name(i, b);
+            trk_name_n(i, b, sizeof b);                 /* (Magitrac build) all of it: a long one scrolls */
         }
-        b[13] = 0;
-        if (bank * 16u >= len) bank = (len - 1u) / 16u;
-        h = studio_hash(selected + level * 7u + silent * 997u + rec * 1999u + solo * 4999u + len * 37u +
-                        song.playing * 7u + pos * 71u + bank * 13u + ui_loud_active(t) * 104729u + (t->user != 0) * 8191u, b);
-        for (j = 0; j < 16u; j++) h = h * 31u + (uint32_t)(bank * 16u + j < len && trk_step_on(t, bank * 16u + j));
-        if (!ui.force && h == rows[i]) continue;
+        uint32_t lit = ch >= 1u && ch <= 16u && fm1_ms - midi_note_ms[ch - 1u] < TE_NOTE_MS;
+        off = selected && te_audiowide_w(b) > room ? nm_offset(studio_hash(i + 1u, b), te_audiowide_w(b) - room) : -1;
+        scrolling |= off >= 0;
+        h = studio_hash(selected + silent * 997u + rec * 1999u + solo * 4999u + ui_loud_active(t) * 104729u +
+                        (t->user != 0) * 8191u + ch * 131071u, b);
+        if (!ui.force && h == rows[i]) {
+            if (lit != lit_shown[i]) {                  /* a note came in / its line is done: just the line */
+                lit_shown[i] = (uint8_t)lit;
+                cv_begin(TE_NOTE_W, TE_NOTE_H, lit ? TE_NOTE_COL : selected ? RGB(0, 101, 126) : C_BLACK);
+                cv_blit(TE_NOTE_X, y + TE_NOTE_Y);
+            }
+            if (off >= 0 && off != nm_shown) {          /* only the name moved: just its strip */
+                nm_shown = off;
+                cv_begin((uint32_t)room, 20, RGB(0, 101, 126));
+                te_arcade_clip(-off, 0, b, RGB(0, 245, 255), 0, room);
+                cv_blit((uint32_t)TE_NAME_X, y + 5u);
+            }
+            continue;
+        }
         rows[i] = h;
-        cv_begin(240, 72, C_BLACK);
+        cv_begin(240, rh, C_BLACK);
         if (selected) {
-            cv_rect(0, 0, 240, 72, RGB(0, 101, 126));
-            cv_rect(0, 0, 4, 72, RGB(0, 220, 232));
+            cv_rect(0, 0, 240, (int32_t)rh, RGB(0, 101, 126));
+            cv_rect(0, 0, 4, (int32_t)rh, RGB(0, 220, 232));
         }
-        {
-            char n[2] = {(char)('1' + i), 0};
-            cv_text(7, 0, &FONT_L, n, selected ? RGB(0, 220, 232) : col);
+        {                                               /* the channel, its ink right-aligned at x 37 */
+            char n[4] = "-";
+            if (ch >= 1u && ch <= 16u)
+                fmt_int(n, (int32_t)ch);
+            cv_text(40 - text_w(&FONT_L, n), 1, &FONT_L, n, selected ? RGB(0, 220, 232) : col);   /* (ink 5..24) */
         }
-        /* This is the actual HOME/TRACKS screen: reserve room for the saved-copy dot. */
-        while (b[0] && te_audiowide_w(b) > (t->user ? 174 : 196)) b[str_len(b) - 1u] = 0;
-        {
-            int32_t name_end = te_arcade_l(36, 3, b, RGB(0, 245, 255));
+        lit_shown[i] = (uint8_t)lit;
+        if (lit)
+            cv_rect(TE_NOTE_X, TE_NOTE_Y, TE_NOTE_W, TE_NOTE_H, TE_NOTE_COL);
+        if (off >= 0) {                                 /* scrolling: through its window, the dot at its end */
+            nm_shown = off;
+            te_arcade_clip(TE_NAME_X - off, 5, b, RGB(0, 245, 255), TE_NAME_X, TE_NAME_X + room);
             if (t->user)
-                te_disc(name_end + 7, 14, 3, RGB(255, 0, 0)); /* same size as the yellow LOUD dot */
-        }
-        if (ui_loud_active(t)) te_disc(29, 15, 3, RGB(255, 255, 0));
-        for (j = 0; j < 16u; j++) {                    /* the 16 steps in view */
-            uint32_t p = bank * 16u + j;
-            int32_t x = 14 + (int32_t)j * 14;
-            te_disc(x, 37, 5, RGB(255, 73, 215));
-            if (song.playing && p == pos) {             /* bright moving cursor; red while this track records */
-                te_disc(x, 37, 5, rec ? TE_RED : RGB(0, 245, 255));
-                te_disc(x, 37, 3, C_WHITE);
+                te_disc(TE_NAME_X + room + 7, 15, 3, RGB(255, 0, 0));
+        } else {
+            while (b[0] && te_audiowide_w(b) > room) b[str_len(b) - 1u] = 0;
+            {
+                int32_t name_end = te_arcade_l(TE_NAME_X, 5, b, RGB(0, 245, 255));
+                if (t->user)
+                    te_disc(name_end + 7, 15, 3, RGB(255, 0, 0)); /* same size as the yellow LOUD dot */
             }
         }
-        fmt_int(b, (int32_t)(bank * 16u + 1u));
-        str_cpy(b + str_len(b), "-", sizeof b - str_len(b));
-        fmt_int(b + str_len(b), (int32_t)((bank + 1u) * 16u < len ? (bank + 1u) * 16u : len));
-        str_cpy(b + str_len(b), "/", sizeof b - str_len(b));
-        fmt_int(b + str_len(b), (int32_t)len);
-        cv_text(5, 48, &FONT_S, b, RGB(0, 220, 232));
-        if (rec) cv_text(174, 52, &FONT_TINY, "REC", TE_RED);
-        else if (solo) cv_text(174, 52, &FONT_TINY, "SOLO", C_WHITE);
-        else if (silent) cv_text(174, 52, &FONT_TINY, "MUTE", TE_G3);
-        cv_rect(0, 71, 240, 1, RGB(27, 41, 70));
-        cv_blit(0, 40 + slot * 72u);
+        if (ui_loud_active(t)) te_disc(TE_NAME_X - 6, 15, 3, RGB(255, 255, 0));
+        if (st)
+            cv_text(236 - text_w(&FONT_TINY, st), 8, &FONT_TINY, st, rec ? TE_RED : solo ? C_WHITE : TE_G3);
+        cv_rect(0, TE_ROW_H - 1, 240, 1, RGB(27, 41, 70));
+        cv_blit(0, y);
     }
-    {   /* KNOB 1 swing (the global groove), 2 level, 3 steps, 4 pan of the selected track */
+    if (!scrolling)
+        nm_key = 0;                                     /* selected again later: still for its first second */
+    {   /* KNOB 1 the MIDI channel, 2 level, 4 pan of the selected track (3: nothing; Magitrac build, 1 was swing) */
         track_t *t = TSEL;
         static char v[4][8];
-        static const char *const lab[4] = {"SWING", "LEVEL", "STEP", "PAN"};
+        static const char *const lab[4] = {"CHAN", "LEVEL", "", "PAN"};
+        uint32_t chv = (uint32_t)song.g[TRK_CH[song.sel % NTRK]] & 31u;
         const char *val[4] = {v[0], v[1], v[2], v[3]};
         int32_t ratio[4];
         uint32_t lvl = is_drum(t) ? song.g[G_DRLVL] : t->p[P_LEVEL];
-        swing_str(v[0], song.g[G_SWING]);
+        if (chv >= 1u && chv <= 16u)
+            fmt_int(v[0], (int32_t)chv);
+        else
+            str_cpy(v[0], "OFF", sizeof v[0]);
         fmt_int(v[1], t->p[P_MUTE] ? 0 : (int32_t)lvl * 100 / 127);
-        fmt_int(v[2], t->p[P_SLEN]);
         fmt_int(v[3], t->p[P_PAN]);
-        ratio[0] = song.g[G_SWING] * 10;
+        ratio[0] = (int32_t)chv * 1000 / 16;
         ratio[1] = t->p[P_MUTE] ? 0 : (int32_t)lvl * 1000 / 127;
-        ratio[2] = (t->p[P_SLEN] - 1) * 1000 / 63;
+        ratio[2] = 0;
         ratio[3] = (t->p[P_PAN] + 64) * 1000 / 127;
-        te_dials(184, lab, val, ratio, song.sel, &footer);
+        te_dials(TE_DIALS_Y, lab, val, ratio, song.sel, &footer);
     }
 }
 /* ---------------------------------------------------------------- DRUMS --- */
@@ -547,7 +807,8 @@ UI_SMALL static void drum_screen_draw(void)
         fmt_int(b, (int32_t)kit + 1);
         cv_text(19 - text_w(&FONT_TINY, b) / 2, 13, &FONT_TINY, b, C_BLACK);
         cv_text(44, 6, &FONT_L, DRUM_KIT_NAMES[kit], C_WHITE);
-        cv_text(194, 1, &FONT_TINY, "grid", drum_page == 0 ? C_WHITE : TE_G3);
+        if (MG_SEQ)
+            cv_text(194, 1, &FONT_TINY, "grid", drum_page == 0 ? C_WHITE : TE_G3);
         cv_text(194, 15, &FONT_TINY, "kit", drum_page == 1 ? C_WHITE : TE_G3);
         cv_text(194, 29, &FONT_TINY, "sound", drum_page == 2 ? C_WHITE : TE_G3);
         cv_rect(188, 5 + (int32_t)drum_page * 14, 3, 9, TE_DRUM);
@@ -566,7 +827,7 @@ UI_SMALL static void drum_screen_draw(void)
     if (ui.force || sig != body_sig) {
         body_sig = sig;
         cv_begin(240, 100, C_BLACK);
-        if (!drum_page) {                              /* GRID: the 16 lanes x 16 steps of this bank */
+        if (MG_SEQ && !drum_page) {                    /* GRID: the 16 lanes x 16 steps of this bank */
             for (i = 0; i < DRUM_LANES; i++) {
                 int32_t y = (int32_t)i * 6 + 2;
                 cv_rect(2, y, 6, 5, pad_lit[i] ? C_WHITE : i == drum_lane ? TE_DRUM : TE_G2);
@@ -611,7 +872,7 @@ UI_SMALL static void drum_screen_draw(void)
         static const char *const LG[4] = {"sound", "step", "hit", "level"}, *const LK[4] = {"kit", "lock", "reverb", "pan"},
                                  *const LS[4] = {"sound", "tune", "decay", "body"};
         int32_t ratio[4];
-        if (!drum_page) {
+        if (MG_SEQ && !drum_page) {
             const dstep_t *s = &TDRUM->dstep[drum_cursor];
             str_cpy(v[0], LANE_SHORT[drum_lane], 8);
             fmt_int(v[1], drum_cursor + 1);
@@ -654,7 +915,7 @@ static const uint8_t LV_UP[4] = {LV_GHOST, LV_SOFT, LV_NORM, LV_HARD};
 UI_SMALL static uint32_t lvl_rank(uint32_t lvl) { return lvl == LV_GHOST ? 0u : lvl == LV_SOFT ? 1u : lvl == LV_NORM ? 2u : 3u; }
 
 /* the GRID page shown, no layer held: its keys are steps (seq.c kb_grid) */
-UI_SMALL static int grid_keys_on(void) { return on_drum_page() && !drum_page && song.sel == TRK_DRUM && !ui.menu; }
+UI_SMALL static int grid_keys_on(void) { return MG_SEQ && on_drum_page() && !drum_page && song.sel == TRK_DRUM && !ui.menu; }
 /* a key down on the GRID page: the white keys are the 16 steps of this page of steps for the sound of
  * KNOB 1 — an empty one is set (NORM, the sound heard), a set one cleared; the first four black keys
  * pick the page (steps 1-16, 17-32, 33-48, 49-64), as in the SEQ layer. The cursor follows */
@@ -717,17 +978,19 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
             else if (!song.playing && arrangement_enabled && !arr_valid(&arrangement, arrangement_ready())) ui_message("EMPTY SECTION: REC");
             else transport_req = song.playing ? 2 : 1;
         } else if (b == B_SEQ || b == B_EDIT) {
-            drum_page = (uint8_t)((drum_page + 1u) % 3u);   /* GRID -> KIT -> SOUND (2.7) */
+            drum_page = (uint8_t)(drum_page < 2u ? drum_page + 1u : DP_FIRST);   /* GRID -> KIT -> SOUND (2.7) */
             ui.msg_t = 0;
             ui.force = 1;
+        } else if (b == B_SAVE && !MG_SONG) {
+            open_family(FAM_SAVE);                        /* (Magitrac build: no song) */
         } else if (b == B_SAVE) {
             studio_open(SC_SONG);
             return;
         }
     }
-    if ((s = panel_enc(EN_SELECT)) && (uint32_t)clamp((int32_t)drum_page + s, 0, 2) != drum_page) {   /* SELECT: grid <-
+    if ((s = panel_enc(EN_SELECT)) && (uint32_t)clamp((int32_t)drum_page + s, (int32_t)DP_FIRST, 2) != drum_page) {   /* SELECT: grid <-
                                                                      * kit -> sound (2.7), its pages */
-        drum_page = (uint8_t)clamp((int32_t)drum_page + s, 0, 2);
+        drum_page = (uint8_t)clamp((int32_t)drum_page + s, (int32_t)DP_FIRST, 2);
         ui.msg_t = 0;
         ui.force = 1;
     }
@@ -750,7 +1013,7 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
     for (k = 0; k < 4u; k++) if ((s = panel_enc(EN_K1 + k))) {
         ui.hot_col = (uint8_t)k;
         ui.hot_t = 40;
-        if (!drum_page) {
+        if (MG_SEQ && !drum_page) {
             dstep_t *st = &TDRUM->dstep[drum_cursor];
             if (k == 0) {                              /* the sound: heard */
                 uint8_t l = (uint8_t)clamp(drum_lane + s, 0, DRUM_LANES - 1);

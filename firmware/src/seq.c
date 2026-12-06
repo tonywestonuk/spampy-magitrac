@@ -59,6 +59,8 @@ static volatile uint32_t step_in_w;
 static volatile uint8_t step_in_lost;
 static uint32_t step_in_r;
 static volatile uint16_t pc_req[NTRK];         /* (2.6) a MIDI Program Change for the track: number + 1 (ui.c pc_poll) */
+static volatile uint32_t midi_note_ms[16];     /* (Magitrac build) when a note on last came in, per channel: TRACKS
+                                                 * lights the rows on that channel (ui_studio.c) */
 /* Bank select (Magitrac build): per channel, CC 0 and CC 32 as they last came. A Program Change picks sound
  * bank * 128 + program, the bank being CC 0 + CC 32, so gear that sends either one (Magitrac sends CC 32) reaches
  * the sounds past 127 */
@@ -82,10 +84,13 @@ static volatile uint8_t arp_keep_req;    /* (2.7) bit per track: a sound loaded 
 
 static uint32_t trk_index(const track_t *t) { return (uint32_t)(t - trk); }
 
-static uint32_t trk_midi_ch(uint32_t i)    /* MIDI channel 0..15 of track i (keys -> MIDI out); 2.6: GLO > MIDI */
+/* (Magitrac build) the setting holding each track's MIDI channel, 1-16 or 0 = OFF: set on TRACKS (knob 1), or by the
+ * server's setup SysEx */
+static const uint8_t TRK_CH[NTRK] = {G_CH1, G_CH2, G_CH3, G_CH4, G_DRCH};
+
+static uint32_t trk_midi_ch(uint32_t i)    /* MIDI channel 0..15 of track i (keys -> MIDI out), TRK_CH */
 {                                          /* (2.6: OFF is OFF, in and out: 0xFF, nothing sent) */
-    static const uint8_t GCH[4] = {G_CH1, G_CH2, G_CH3, G_CH4};
-    int32_t c = i < 4u ? song.g[GCH[i]] : i == TRK_DRUM ? song.g[G_DRCH] : 0;
+    int32_t c = i < NTRK ? song.g[TRK_CH[i]] : 0;
     return c >= 1 && c <= 16 ? (uint32_t)c - 1u : 0xFFu;
 }
 /* a note on (vel > 0) / off to MIDI OUT on channel ch (trk_midi_ch: 0xFF, the track's MIDI OFF: nothing) */
@@ -1949,6 +1954,8 @@ static void key_down(uint32_t k)
         lk_push(layer, k, 1);
         return;
     case LY_ERASE:
+        if (!MG_SEQ)
+            break;                                    /* (Magitrac build: nothing to erase, the key plays) */
         if (is_drum(t) && punch_key(k) < 0) {        /* (2.6) a black key: erase <-> mute */
             er_mute = (uint8_t)!er_mute;
             return;
@@ -2648,18 +2655,30 @@ static void seq_tick(track_t *t, uint32_t adv)
         seq_ratchets(t, rel < 0 ? 0u : (uint32_t)rel, slen);
 }
 
-/* MIDI in: the track that has channel ch (0..15) as its own: the drum track's GLO > DRUMS > CH, synth track i's
- * GLO > MIDI > CHi (2.6; 1, 2, 3 as before; a channel two tracks have: the first of them), else 0 */
+/* MIDI in: the track that has channel ch (0..15) as its own (TRK_CH; a channel two tracks have: the first of them,
+ * the drum track before synth tracks 1-4), else 0 */
 static track_t *midi_own(uint32_t ch)
 {
-    static const uint8_t GCH[4] = {G_CH1, G_CH2, G_CH3, G_CH4};
     uint32_t i;
     if (song.g[G_DRCH] && ch + 1u == (uint32_t)song.g[G_DRCH])
         return TDRUM;
     for (i = 0; i < NPART && i < 4u; i++)
-        if (ch + 1u == (uint32_t)song.g[GCH[i]])
+        if (ch + 1u == (uint32_t)song.g[TRK_CH[i]])
             return &trk[i];
     return 0;
+}
+/* (Magitrac build) every track that has channel ch as its own, a bit each (bit k: trk[k]). Two tracks may share a
+ * channel (a layer): its notes, CCs (the pedal too), bend and pressure reach them all; a Program Change only the
+ * first (midi_own), so a song's sound for that channel doesn't overwrite the layer's */
+static uint32_t midi_owners(uint32_t ch)
+{
+    uint32_t i, m = 0;
+    if (song.g[G_DRCH] && ch + 1u == (uint32_t)song.g[G_DRCH])
+        m |= 1u << TRK_DRUM;
+    for (i = 0; i < NPART && i < 4u; i++)
+        if (ch + 1u == (uint32_t)song.g[TRK_CH[i]])
+            m |= 1u << i;
+    return m;
 }
 /* the track a channel plays: its own, or (GLO > MIDI > OTHER = SEL) the selected one; 0: none (OTHER = OFF) */
 static track_t *midi_track(uint32_t ch)
@@ -2893,6 +2912,12 @@ static int mclk_on(void)                          /* the clock drives the sequen
     return song.g[G_SYNC] && mclk.alive && fm1_ms - mclk.last_ms < 500u;
 }
 
+/* (Magitrac build) the tempo the clock read last, and when the panel last moved ours: ui.c pc_watch sends the server
+ * any BPM that isn't the clock's reading (link.c TEMPO), and for a second after a turn the clock leaves the BPM to the
+ * knob, while the server's clock catches up */
+static volatile int16_t mclk_bpm;
+static volatile uint32_t bpm_panel_ms;
+
 static void mclk_event(uint32_t st, uint32_t src)  /* a realtime message; src 1 USB, 2 TRS */
 {
     uint32_t now = fm1_ms;
@@ -2926,8 +2951,11 @@ static void mclk_event(uint32_t st, uint32_t src)  /* a realtime message; src 1 
         uint32_t dt = now - mclk.beat_ms;
         mclk.n24 = 0;
         mclk.beat_ms = now;
-        if (dt >= 250u && dt <= 1500u)             /* 40..240 BPM */
-            song.g[G_BPM] = (int16_t)clamp((int32_t)((60000u + dt / 2u) / dt), 40, 240);
+        if (dt >= 250u && dt <= 1500u) {           /* 40..240 BPM */
+            mclk_bpm = (int16_t)clamp((int32_t)((60000u + dt / 2u) / dt), 40, 240);
+            if (!MG_LINK || now - bpm_panel_ms >= 1000u)
+                song.g[G_BPM] = mclk_bpm;
+        }
     }
     mclk.alive = 1;
     mclk.last_ms = now;
@@ -2992,6 +3020,31 @@ static void clkout_block(uint32_t n)
 
 /* everything that happens between two rendered blocks: transport, input, the steps of every
  * track at the clock, the click, the rolls and the arps; then the clock moves on by n samples */
+/* a note on / off from MIDI in, to track t (events_block: once for each track a shared channel has) */
+static void midi_note(track_t *t, uint32_t st, uint32_t d1, uint32_t d2)
+{
+    if (is_drum(t)) {
+        if (st == 0x90u && d2)
+            drum_input(midi_drum_lane(d1), vel_lvl(d2), 0, 1);
+    } else if (st == 0x90u && d2) {
+#if MG_SEQ
+        if (t == TSEL) {                          /* the SEQ layer's pen: this note, or the chord held (2.6) */
+            if (!(mi_pen[0] | mi_pen[1] | mi_pen[2] | mi_pen[3]) || pen_n >= 4u)
+                pen_n = 0;
+            pen_note[pen_n++] = (uint8_t)d1;
+            mi_pen[d1 >> 5] |= 1u << (d1 & 31u);
+        }
+        step_in_push(d1 | 0x80u | trk_index(t) << 8);
+#endif
+        input_on(t, d1, d2);
+    } else {
+#if MG_SEQ
+        mi_pen[d1 >> 5] &= ~(1u << (d1 & 31u));
+        step_in_push(d1 | trk_index(t) << 8);
+#endif
+        input_off(t, d1);
+    }
+}
 static void events_block(uint32_t n)
 {
     uint32_t i, pr, adv;
@@ -3166,6 +3219,8 @@ static void events_block(uint32_t n)
             mclk_event((pkt >> 8) & 0xFFu, ((pkt >> 4) & 15u) ? 2u : 1u);
             continue;
         }
+        if (st == 0x90u && d2)                        /* a note on, whatever plays it (USB, TRS, the link) */
+            midi_note_ms[ch] = fm1_ms;
         if (st == 0xB0u && (d1 == 0u || d1 == 32u)) { /* bank select (Magitrac build): kept for the next Program Change */
             (d1 ? ch_bank_lsb : ch_bank_msb)[ch] = (uint8_t)d2;
             continue;
@@ -3180,11 +3235,13 @@ static void events_block(uint32_t n)
             midi_fx(d1, st == 0x90u && d2);
             continue;
         }
-        if(st==0xD0u) {
-            track_t *pt=0;
-            if(song.g[G_ROUTE]>=2 && ch==(uint32_t)song.g[G_ROUTE]-2u)pt=TSEL;
-            else if(!song.g[G_ROUTE])pt=midi_track(ch);
-            if(pt && !is_drum(pt) && pt->eng_req==ENGI_PROPHET)p5_at[(uint32_t)(pt-trk)%NPART]=(uint8_t)d1;
+        if(st==0xD0u) {                               /* (Magitrac build: every track of a shared channel) */
+            uint32_t m=0,k;
+            track_t *pt;
+            if(song.g[G_ROUTE]>=2 && ch==(uint32_t)song.g[G_ROUTE]-2u)m=1u<<song.sel;
+            else if(!song.g[G_ROUTE] && (m=midi_owners(ch))==0 && (pt=midi_track(ch))!=0)m=1u<<trk_index(pt);
+            for(k=0;k<NPART;k++)
+                if(((m>>k)&1u) && !is_drum(&trk[k]) && trk[k].eng_req==ENGI_PROPHET)p5_at[k]=(uint8_t)d1;
             continue;
         }
         if (song.g[G_ROUTE] >= 2) {                   /* 2.6: IN = CH n: that channel only, on the selected
@@ -3216,8 +3273,16 @@ static void events_block(uint32_t n)
                 midi_sel_set(ch, d1, 0);
             }
         } else {
+            uint32_t own = song.g[G_ROUTE] ? 0u : midi_owners(ch), k;
             if (st == 0xB0u) {                            /* a CC (IN = CLOCK: none) */
-                if (!song.g[G_ROUTE] && (t = midi_track(ch)) != 0) {
+                if (own) {                                /* (Magitrac build) every track of the channel */
+                    if (d1 == 64u)
+                        midi_pedal(ch, midi_own(ch), d2);
+                    for (k = 0; k < NTRK; k++)
+                        if ((own >> k) & 1u)
+                            midi_cc(&trk[k], d1, d2);
+                }
+                else if (!song.g[G_ROUTE] && (t = midi_track(ch)) != 0) {
                     if (d1 == 64u)
                         midi_pedal(ch, t, d2);
                     midi_cc(t, d1, d2);
@@ -3234,7 +3299,16 @@ static void events_block(uint32_t n)
             }
             if (st == 0xE0u) {                            /* pitch bend (2.6): the track its channel plays (IN = CLOCK:
                                                            * none) */
-                if (!song.g[G_ROUTE] && (t = midi_track(ch)) != 0 && !is_drum(t))
+                if (own) {                                /* (Magitrac build) every synth track of the channel: no */
+                    uint32_t was = ch_bend[ch];           /* wheel to hand over (a SEL track it held: let go) */
+                    if (was && !((own >> ((was - 1u) % NTRK)) & 1u))
+                        trk[(was - 1u) % NTRK].bend = 0;
+                    ch_bend[ch] = 0;
+                    for (k = 0; k < NTRK; k++)
+                        if (((own >> k) & 1u) && !is_drum(&trk[k]))
+                            trk[k].bend = (int16_t)((int32_t)(d1 | d2 << 7) - 8192);
+                }
+                else if (!song.g[G_ROUTE] && (t = midi_track(ch)) != 0 && !is_drum(t))
                     midi_bend(ch, t, d1, d2);
                 continue;
             }
@@ -3243,31 +3317,19 @@ static void events_block(uint32_t n)
             if (song.g[G_ROUTE] && st == 0x90u && d2)
                 continue;                                 /* GLO > SYSTEM > IN = CLOCK: no notes (the note-offs still
                                                            * end what was held when it was set) */
+            if (song.g[G_ROUTE])
+                own = midi_owners(ch);                    /* (IN = CLOCK: a note-off still ends its notes) */
+            if (own) {                                    /* (Magitrac build) every track of the channel */
+                for (k = 0; k < NTRK; k++)
+                    if ((own >> k) & 1u)
+                        midi_note(&trk[k], st, d1, d2);
+                continue;
+            }
             t = midi_route(ch, d1, st == 0x90u && d2);
             if (!t)
                 continue;                                 /* (GLO > MIDI > OTHER = OFF: a channel no track has) */
         }
-        if (is_drum(t)) {
-            if (st == 0x90u && d2)
-                drum_input(midi_drum_lane(d1), vel_lvl(d2), 0, 1);
-        } else if (st == 0x90u && d2) {
-#if MG_SEQ
-            if (t == TSEL) {                          /* the SEQ layer's pen: this note, or the chord held (2.6) */
-                if (!(mi_pen[0] | mi_pen[1] | mi_pen[2] | mi_pen[3]) || pen_n >= 4u)
-                    pen_n = 0;
-                pen_note[pen_n++] = (uint8_t)d1;
-                mi_pen[d1 >> 5] |= 1u << (d1 & 31u);
-            }
-            step_in_push(d1 | 0x80u | trk_index(t) << 8);
-#endif
-            input_on(t, d1, d2);
-        } else {
-#if MG_SEQ
-            mi_pen[d1 >> 5] &= ~(1u << (d1 & 31u));
-            step_in_push(d1 | trk_index(t) << 8);
-#endif
-            input_off(t, d1);
-        }
+        midi_note(t, st, d1, d2);
     }
 #if MG_SEQ
     for (i = 0; i < NTRK; i++)

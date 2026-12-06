@@ -45,30 +45,61 @@ static volatile uint8_t mg_rx_n;
 static uint8_t um_sx[3u + MG_RX];
 static uint32_t um_sx_n;
 
-static void um_sysex_end(void)
+/* a SysEx's bytes between F0 and F7: ours (7D 4D 47 ...) to the main loop (also the USB-C link's, link.c) */
+static void um_sysex_take(const uint8_t *sx, uint32_t n)
 {
     uint32_t i;
-    if (um_sx_n < 4u || um_sx_n > sizeof um_sx || um_sx[0] != 0x7Du || um_sx[1] != 0x4Du || um_sx[2] != 0x47u ||
-        mg_rx_n)
+    if (n < 4u || n > 3u + MG_RX || sx[0] != 0x7Du || sx[1] != 0x4Du || sx[2] != 0x47u || mg_rx_n)
         return;
-    for (i = 3; i < um_sx_n; i++)
-        mg_rx[i - 3u] = um_sx[i];
+    for (i = 3; i < n; i++)
+        mg_rx[i - 3u] = sx[i];
     RING_PUBLISH();
-    mg_rx_n = (uint8_t)(um_sx_n - 3u);
+    mg_rx_n = (uint8_t)(n - 3u);
 }
+
+static void um_sysex_end(void)
+{
+    if (um_sx_n <= sizeof um_sx)
+        um_sysex_take(um_sx, um_sx_n);
+}
+
+/* a whole message into midi_in_q as seq.c takes it (also the link's): realtime clock / transport with cable 1 (as the
+ * jack's: SYNC TRS), a channel message as a USB-MIDI packet; anything else is dropped */
+static void um_realtime(uint32_t b)
+{
+    if ((b == 0xF8u || b == 0xFAu || b == 0xFBu || b == 0xFCu) && mi_w - mi_r < MQ) {
+        midi_in_q[mi_w % MQ] = 0x1Fu | b << 8;     /* (cable 1: from the TRS jack; seq.c mclk_event) */
+        RING_PUBLISH();
+        mi_w++;
+    }
+}
+
+static void um_channel(uint32_t st, uint32_t d1, uint32_t d2)
+{
+    uint32_t pkt = (st >> 4) | st << 8 | d1 << 16 | d2 << 24;
+    if (mi_w - mi_r < MQ) {
+        midi_in_q[mi_w % MQ] = pkt;
+        RING_PUBLISH();
+        mi_w++;
+        um.msgs++;
+    } else {
+        um.drops++;
+    }
+}
+
+/* (Magitrac build) while the USB-C link is up (link.c) the same MIDI comes that way first: the jack's is parsed
+ * (running status carries on when the link goes) but not delivered */
+static volatile uint8_t um_mute;
 
 static void um_byte(uint32_t b)
 {
     if (b >= 0xF8u) {                              /* realtime: the state is kept; clock and transport */
-        if ((b == 0xF8u || b == 0xFAu || b == 0xFBu || b == 0xFCu) && mi_w - mi_r < MQ) {
-            midi_in_q[mi_w % MQ] = 0x1Fu | b << 8; /* (cable 1: from the TRS jack; seq.c mclk_event) */
-            RING_PUBLISH();
-            mi_w++;
-        }
+        if (!um_mute)
+            um_realtime(b);
         return;
     }
     if (b & 0x80u) {
-        if (b == 0xF7u && um.sysex)
+        if (b == 0xF7u && um.sysex && !um_mute)
             um_sysex_end();
         um.sysex = b == 0xF0u;
         um_sx_n = 0;
@@ -91,19 +122,13 @@ static void um_byte(uint32_t b)
         um.got = 1;
         return;
     }
-    {
-        uint32_t d1 = um.need == 2u ? um.d0 : b, d2 = um.need == 2u ? b : 0u;
-        uint32_t pkt = (um.st >> 4) | (uint32_t)um.st << 8 | d1 << 16 | d2 << 24;
-        um.got = 0;
-        if (mi_w - mi_r < MQ) {
-            midi_in_q[mi_w % MQ] = pkt;
-            RING_PUBLISH();
-            mi_w++;
-            um.msgs++;
-        } else {
-            um.drops++;
-        }
-    }
+    um.got = 0;
+    if (um_mute)
+        return;
+    if (um.need == 2u)
+        um_channel(um.st, um.d0, b);
+    else
+        um_channel(um.st, b, 0);
 }
 
 /* the bytes the DMA has written since the last call; a received UM_EMPTY (line

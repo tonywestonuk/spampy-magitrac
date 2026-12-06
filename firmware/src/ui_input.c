@@ -299,8 +299,9 @@ UI_SMALL static int32_t accel(uint32_t role, int32_t s, int32_t range)
     return s * (int32_t)m;
 }
 
-/* TRACKS page: KNOB 1 SWING (the groove of every track, MPC 50..75 %), 2 LEVEL (0 = mute; the drum
- * track: GLO > DRUMS LEVEL), 3 LEN of its pattern, 4 PAN. A track muted with MUTE (GLO + key, the
+/* TRACKS page: KNOB 1 the selected track's MIDI channel (Magitrac build: was SWING, which only moved the sequencer's
+ * steps; the channels were GLO > MIDI's CH1-CH4 and CH5; two tracks may share one, seq.c midi_owners),
+ * 2 LEVEL (0 = mute; the drum track: GLO > DRUMS LEVEL), 3 nothing (was LEN of its pattern, no sequencer), 4 PAN. A track muted with MUTE (GLO + key, the
  * editor): the first turn of KNOB 2 unmutes it */
 UI_SMALL static void tracks_edit(uint32_t slot, int32_t steps)
 {
@@ -308,10 +309,12 @@ UI_SMALL static void tracks_edit(uint32_t slot, int32_t steps)
     int16_t *vp;
     const param_desc_t *d;
     switch (slot) {
-    case 0:
-        vp = &song.g[G_SWING];
-        d = &GP[G_SWING];
+    case 0: {
+        vp = &song.g[TRK_CH[song.sel % NTRK]];
+        d = &GP[TRK_CH[song.sel % NTRK]];
+        ui_message("\tSET MIDI CHN");                /* (what the knob does, big: te_msg_bar; the row shows the channel) */
         break;
+    }
     case 1:
         if (t->p[P_MUTE]) {
             t->p[P_MUTE] = 0;
@@ -321,9 +324,7 @@ UI_SMALL static void tracks_edit(uint32_t slot, int32_t steps)
         d = is_drum(t) ? &GP[G_DRLVL] : &TP[P_LEVEL];
         break;
     case 2:
-        vp = &t->p[P_SLEN];
-        d = &TP[P_SLEN];
-        break;
+        return;
     default:
         vp = &t->p[P_PAN];
         d = &TP[P_PAN];
@@ -429,7 +430,7 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
     int32_t v;
     if (is_drum(TSEL) && !page_for_drum(pg))
         return;                                           /* "DRUM TRACK": nothing to edit here */
-    if (pg->scope == SC_STEP) {
+    if (MG_SEQ && pg->scope == SC_STEP) {
         step_edit(slot, steps);
         return;
     }
@@ -478,7 +479,9 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
             return;
         }
         ui.arm = 0;
+#if MG_SONG
         project_erase((uint32_t)song.g[G_SLOT] - 1u);
+#endif
         return;
     }
     d = page_desc(pg, slot, &vp);
@@ -505,6 +508,7 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
     if (pg->scope != SC_GLOBAL)
         return;
     switch (id) {                                         /* GO buttons: act, then back to 0 */
+#if MG_SONG
     case G_LOAD:
         *vp = 0;
         project_load((uint32_t)song.g[G_SLOT] - 1u);
@@ -513,6 +517,7 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
         *vp = 0;
         project_save((uint32_t)song.g[G_SLOT] - 1u);
         break;
+#endif
     case G_CLRSEQ:
         *vp = 0;
         undo_mark(TSEL, (undo_sess += 4u) | 3u);
@@ -535,8 +540,10 @@ UI_SMALL static void edit_param(uint32_t slot, int32_t steps)
             break;
         }
 #endif
+#if MG_SONG
         project_new();
         ui_message("NEW LOOP, A-D KEPT");
+#endif
         break;
     default:
         break;
@@ -555,7 +562,7 @@ UI_SMALL static uint32_t midi_held(void) { return mi_held[0] | mi_held[1] | mi_h
 UI_SMALL static void midi_entry(void)                              /* (top of ui_input: every frame) */
 {
     track_t *t = TSEL;
-    int on_page = mi_ok && song.seq_mode && cur_page()->scope == SC_STEP && !is_drum(t) && !song.rec && !rec_wait && !ft_on;
+    int on_page = MG_SEQ && mi_ok && song.seq_mode && cur_page()->scope == SC_STEP && !is_drum(t) && !song.rec && !rec_wait && !ft_on;
     int rec_arm = song.rec || rec_wait || ft_on;          /* (2.6) recording, armed or a free take: on which track */
     uint32_t rec_trk = ft_on ? ft_trk % NTRK : song.sel % NTRK;
     static uint8_t rh_st, rh_trk;                         /* its hint: 0 off, 1 not said yet, 2 said (or not needed) */
@@ -698,7 +705,7 @@ UI_SMALL static void layer_tap(uint32_t layer)
     case LY_ERASE:
     case LY_STEP:
         if (on_drum_page()) {                             /* DRUMS: GRID -> KIT -> SOUND (2.7) */
-            drum_page = (uint8_t)((drum_page + 1u) % 3u);
+            drum_page = (uint8_t)(drum_page < 2u ? drum_page + 1u : DP_FIRST);
             ui.force = 1;
             break;
         }
@@ -706,7 +713,11 @@ UI_SMALL static void layer_tap(uint32_t layer)
             studio_open(SC_DRUM);
             break;
         }
-        if (layer == LY_ERASE && song.seq_mode && cur_page()->scope == SC_STEP && !is_drum(TSEL)) {
+        if (!MG_SEQ && layer == LY_STEP) {
+            ui_message("NO SEQUENCER");                   /* (Magitrac build) */
+            break;
+        }
+        if (MG_SEQ && layer == LY_ERASE && song.seq_mode && cur_page()->scope == SC_STEP && !is_drum(TSEL)) {
             undo_mark(TSEL, (undo_sess += 4u) | 3u);      /* STEP page: EDIT clears the step */
             step_clear(&TSEL->step[ui.cursor]);
             cursor_set(ui.cursor + 1);
@@ -725,7 +736,9 @@ UI_SMALL static void layer_tap(uint32_t layer)
         open_family(FAM_GLO);
         break;
     case LY_SONG:                                         /* SAVE tapped: TRACKS -> the song, else the SAVE pages */
-        if (on_song_page())
+        if (!MG_SONG)
+            open_family(FAM_SAVE);                        /* (Magitrac build: no song) */
+        else if (on_song_page())
             arrangement_save();
         else if (!ui.home && cur_page()->scope == SC_TRK)
             studio_open(SC_SONG);
@@ -1125,6 +1138,13 @@ UI_SMALL static void ui_input(void)
     uint32_t combo_held = fm1_in.buttons;
     uint32_t combo_mask = (1u << panel.btn[B_HOME]) | (1u << panel.btn[B_PLAY]);
     uint32_t home;
+#if MG_LINKTEST
+    if (lt_on) {                                        /* the link test: OCT- restarts, nothing else */
+        if ((pressed >> panel.btn[B_OCTDN]) & 1u)
+            fm1_reboot();
+        return;
+    }
+#endif
     insert_memory_sync(TSEL);
     reverb_memory_sync();
     if ((combo_held&(1u<<panel.btn[B_HOME])) && (combo_held&(1u<<panel.btn[B_FX]))) { if(!scene_latched){home_eat=1;scene_pick=1;ui_message("SCENE: 4 LOW + 3 UP");}scene_latched=1;return; }
@@ -1182,7 +1202,6 @@ UI_SMALL static void ui_input(void)
     remote_poll();                                      /* (2.7) the buttons over MIDI */
     pc_poll();                                          /* MIDI Program Change: a sound (2.6, ui.c) */
     mg_poll();                                          /* (Magitrac build) the MIDI setup SysEx from the jack */
-    midi_chan_fix();                                    /* GLO > MIDI: no channel on two tracks (2.6, ui.c) */
     fm6_poll();                                         /* FM6: PTCH turned -> its patch */
     ml_poll();                                          /* MIDI LEARN: a CC came for the picked parameter (2.6) */
     page_fix();                                         /* (a page the track does not have: its neighbour, 2.6) */
@@ -1246,7 +1265,7 @@ UI_SMALL static void ui_input(void)
             panel_enc(EN_K1 + k);
         enc_hold |= 15u << EN_K1;
     }
-    if (rec_wait && !ft_on && !ci_on) {                 /* the REC screen, armed: how it records */
+    if (MG_SEQ && rec_wait && !ft_on && !ci_on) {       /* the REC screen, armed: how it records */
         rec_knobs();                                    /* (tempo and sound still work; the track too: */
     } else if (rec_wait || ft_on) {                     /* the arm follows) */
         for (k = 0; k < 4u; k++)                        /* a take / the count-in: KNOB 1..4 edit nothing */
@@ -1312,7 +1331,7 @@ UI_SMALL static void ui_input(void)
             break;
         }
     }
-    if (song.seq_mode && cur_page()->scope == SC_STEP)
+    if (MG_SEQ && song.seq_mode && cur_page()->scope == SC_STEP)
         seq_entry(notes);                                 /* (and the MIDI keyboard's: midi_entry) */
 
     if ((s = panel_enc(EN_PRESET)) != 0 && !vis_shown() && (ui.home || cur_page()->graph == GR_BROWSE || cur_fam() == FAM_TRK)) {
@@ -1344,7 +1363,7 @@ UI_SMALL static void ui_input(void)
         int16_t *hv;
         if ((s = panel_enc(EN_K1 + k)) == 0)
             continue;
-        if (ui.home || pg->scope == SC_STEP || pg->scope == SC_TRK || page_desc(pg, k, &hv) ||
+        if (ui.home || pg->scope == SC_STEP || (pg->scope == SC_TRK && k != 2u) || page_desc(pg, k, &hv) ||
             (pg->graph == GR_USER && k == 0u)) {     /* (not an empty column, nor "DRUM TRACK") */
             ui.hot_col = (uint8_t)k;
             ui.hot_t = 40;

@@ -3,6 +3,11 @@
  * stopped transport. The four existing project slots are sections A..D. */
 static uint8_t song_cursor, song_store_armed, song_load_armed;
 static uint32_t song_store_deadline;
+#if !MG_SONG                     /* (Magitrac build: no song page) */
+UI_SMALL static int on_song_page(void) { return 0; }
+UI_SMALL static void song_screen_draw(void) {}
+UI_SMALL static void song_screen_input(uint32_t pressed, uint32_t home) { (void)pressed, (void)home; }
+#else
 UI_SMALL static int on_song_page(void) { return !ui.home && cur_page()->scope == SC_SONG; }
 /* The section selector is deliberately round, matching the four coloured controls. */
 UI_SMALL static void song_disc(int32_t cx, int32_t cy, int32_t r, uint16_t c)
@@ -79,7 +84,7 @@ UI_SMALL static void song_screen_draw(void)
     cv_begin(240, 62, C_BLACK);
     if (ui.msg_t) {
         cv_rect(0, 4, 240, 30, C_WHITE);
-        cv_text((240 - text_w(&FONT_S, ui.msg)) / 2, 7, &FONT_S, ui.msg, C_BLACK);
+        cv_text((240 - text_w(&FONT_S, ui_msg_flat())) / 2, 7, &FONT_S, ui_msg_flat(), C_BLACK);
     } else {
         static const char *const L[4] = {"#", "A-D", "BARS", "LEN"};
         for (i = 0; i < 4u; i++) {
@@ -160,3 +165,4 @@ UI_SMALL static void song_screen_input(uint32_t pressed, uint32_t home)
     /* Unused encoders have no hidden action on this screen. */
     panel_enc(EN_SELECT); panel_enc(EN_ALGO); panel_enc(EN_PRESET);
 }
+#endif /* MG_SONG */

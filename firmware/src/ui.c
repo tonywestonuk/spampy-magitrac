@@ -275,71 +275,29 @@ UI_SMALL static void ui_say(const char *a, const char *b)
 }
 
 UI_SMALL static void ui_message(const char *s) { ui_say(s, ""); }
+/* (Magitrac build) the message on one line (a TAB from say_prog: a space), for the bars that don't split it */
+UI_SMALL static const char *ui_msg_flat(void)
+{
+    static char b[sizeof ui.msg];
+    const char *s = ui.msg[0] == '\t' ? ui.msg + 1 : ui.msg;   /* (a leading TAB: big and centred, te_msg_bar) */
+    uint32_t i;
+    for (i = 0; i + 1u < sizeof b && s[i]; i++)
+        b[i] = s[i] == '\t' ? ' ' : s[i];
+    b[i] = 0;
+    return b;
+}
 
 UI_SMALL static void page_entered(void)
 {
     const page_t *pg = cur_page();
     song.seq_mode = !ui.home && pg->fam == FAM_SEQ;
-    if (!ui.home && pg->fam == FAM_GLO && pg->id[0] == G_CH1 && song.g[G_ROUTE]) {   /* (2.6) GLO > MIDI while MIDI 2 >
-                                                                                   * IN sets the channels aside */
-        if (song.g[G_ROUTE] == 1)
-            ui_message("IN = CLOCK: NO NOTES");
-        else {
-            char b[10];
-            str_cpy(b, "IN CH ", sizeof b);
-            fmt_int(b + 6, song.g[G_ROUTE] - 1);
-            ui_say(b, ": SEL TRK ONLY");
-        }
-    }
     ui.entry_open = 0;
     ui.hot_t = 0;                                /* the white value / focus box was the old page's */
     ui.force = 1;
 }
 
-/* (2.6) GLO > MIDI: two tracks never share a channel (it would play the first only, the other silent): a channel
- * turned (a knob, the editor, a backup) onto one another track has goes on to the next free one, the way it was
- * turned, and says whose it was. Every frame (ui_input) */
-UI_SMALL static void midi_chan_fix(void)
-{
-    static const uint8_t ID[5] = {G_CH1, G_CH2, G_CH3, G_CH4, G_DRCH};
-    static int16_t was[5] = {-1, -1, -1, -1, -1};
-    uint32_t k, j;
-    for (k = 0; k < 5u; k++) {
-        int32_t v = song.g[ID[k]], dir, owner = -1;
-        if (was[k] < 0 || v == was[k] || !v) {
-            was[k] = (int16_t)v;
-            continue;
-        }
-        dir = v > was[k] ? 1 : -1;
-        for (;;) {
-            int32_t o = -1;
-            for (j = 0; j < 5u; j++)
-                if (j != k && song.g[ID[j]] == v)
-                    o = (int32_t)j;
-            if (o < 0)
-                break;
-            if (owner < 0)
-                owner = o;
-            v += dir;
-            if (v < 1) {                                /* (down past 1: OFF, never taken) */
-                v = 0;
-                break;
-            }
-            if (v > 16) {                               /* (none free up there: as it was) */
-                v = was[k];
-                break;
-            }
-        }
-        if (owner >= 0) {
-            char b[8];
-            str_cpy(b, "CH ", sizeof b);
-            fmt_int(b + 3, song.g[ID[k]]);
-            ui_say(b, owner == 4 ? " = DRUMS" : owner == 0 ? " = TRACK 1" : owner == 1 ? " = TRACK 2" : owner == 2 ? " = TRACK 3" : " = TRACK 4");
-            song.g[ID[k]] = (int16_t)v;
-        }
-        was[k] = (int16_t)v;
-    }
-}
+/* (Magitrac build) two tracks may share a MIDI channel now (a layer: seq.c midi_owners); 2.6's midi_chan_fix, which
+ * moved a channel turned onto another track's on to the next free one, is gone */
 
 UI_SMALL static int step_on(const step_t *st) { return st->time == ST_NOTE && st->n; }
 /* LEN (SLOOP 2.6, after Felucca 1.5 by Leo Kuroshita, Discussions #178, #173): a NOTE step's length is the step and
@@ -630,13 +588,16 @@ UI_SMALL static void track_defaults(track_t *t)
     track_defaults_steps(t);
 }
 
+UI_SMALL static void say_prog(void);
+UI_SMALL static void prog_text(const track_t *t, char *b, uint32_t size, char sep);
+
 /* switch engine (its defaults + first preset) and say so */
 UI_SMALL static void select_engine(uint32_t e)
 {
     if (is_drum(TSEL))
         return;
     set_engine(e);
-    ui_say("ENGINE ", ENGINES[TSEL->eng_req]->name);
+    say_prog();                                      /* (Magitrac build: was "ENGINE " and its name) */
     ui.force = 1;
 }
 
@@ -831,6 +792,19 @@ UI_SMALL static uint16_t bank_r977_to_r978(uint16_t n)
 }
 static uint8_t bank_pi[NBANK];                       /* the preset index of each entry in its engine */
 static uint8_t bank_ready;
+/* (Magitrac build) the PRESETS list in engine order, each engine's sounds in its own preset order (it was by kind:
+ * the engines mixed); bank_ord: the BANK entries in that order; bank_epos: an entry's place in its engine's run,
+ * bank_ecnt: the run's length (say_prog: "1-ANALOG" "12/46"). Program Change numbers keep BANK's own order */
+_Static_assert(NBANK <= 256u, "bank_ord holds a BANK index in a byte");
+#define PC_USER_BANK NENGINES                        /* (Program Change) the user presets' bank: Magitrac's BANK 20 */
+_Static_assert(UP_SLOTS <= 128u, "a user preset's place is a program number");
+static uint8_t bank_ord[NBANK], bank_epos[NBANK], bank_ecnt[NENGINES];
+UI_SMALL static uint32_t bank_key(uint32_t i)                 /* engine, its preset's place, then BANK order */
+{
+    uint32_t e = BANK[i].e % NENGINES;
+    const preset_t *pr = bank_pi[i] == 0xFF ? 0 : preset_data(e, bank_pi[i]);
+    return e * 65536u + (pr ? (uint32_t)(pr - ENGINES[e]->presets) : 255u) * 256u + i;
+}
 UI_SMALL static void bank_resolve(void)
 {
     uint32_t i, k;
@@ -840,6 +814,18 @@ UI_SMALL static void bank_resolve(void)
             const preset_t *pr = preset_data(BANK[i].e % NENGINES, k);
             if (pr && str_eq(pr->name, BANK[i].name)) bank_pi[i] = (uint8_t)k;
         }
+    }
+    for (i = 0; i < NBANK; i++) {                    /* insertion sort, once */
+        uint32_t ki = bank_key(i);
+        for (k = i; k > 0 && bank_key(bank_ord[k - 1u]) > ki; k--)
+            bank_ord[k] = bank_ord[k - 1u];
+        bank_ord[k] = (uint8_t)i;
+    }
+    for (i = 0; i < NENGINES; i++)
+        bank_ecnt[i] = 0;
+    for (k = 0; k < NBANK; k++) {
+        i = bank_ord[k];
+        bank_epos[i] = bank_ecnt[BANK[i].e % NENGINES]++;
     }
     bank_ready = 1;
 }
@@ -877,8 +863,11 @@ UI_SMALL static int up_matches_any_bank(uint32_t slot)
 }
 UI_SMALL static uint32_t base_factory_pos(uint32_t wanted)
 {
-    uint32_t i, k, n = 0;
-    for (i = 0; i < NBANK; i++) {
+    uint32_t i, j, k, n = 0;
+    if (!bank_ready)
+        bank_resolve();
+    for (j = 0; j < NBANK; j++) {
+        i = bank_ord[j];
         if (i == wanted)
             return n;
         n++;
@@ -889,8 +878,11 @@ UI_SMALL static uint32_t base_factory_pos(uint32_t wanted)
 }
 UI_SMALL static uint32_t base_user_pos(uint32_t wanted)
 {
-    uint32_t i, k, n = 0;
-    for (i = 0; i < NBANK; i++) {
+    uint32_t i, j, k, n = 0;
+    if (!bank_ready)
+        bank_resolve();
+    for (j = 0; j < NBANK; j++) {
+        i = bank_ord[j];
         n++;
         for (k = 0; k < UP_SLOTS; k++)
             if (up_matches_bank(k, i)) {
@@ -927,10 +919,11 @@ UI_SMALL static uint32_t base_pos(uint32_t *total)            /* list index of t
 /* list index n (< total) -> engine, *k its preset; NENGINES = user preset, *k its slot (no favourites) */
 UI_SMALL static uint32_t base_at(uint32_t n, uint32_t *k)
 {
-    uint32_t i, s;
+    uint32_t i, j, s;
     if (!bank_ready)
         bank_resolve();
-    for (i = 0; i < NBANK; i++) {
+    for (j = 0; j < NBANK; j++) {
+        i = bank_ord[j];
         if (!n--) {
             *k = bank_pi[i] == 0xFF ? 0u : bank_pi[i];
             return BANK[i].e;
@@ -951,8 +944,11 @@ UI_SMALL static uint32_t base_at(uint32_t n, uint32_t *k)
 }
 UI_SMALL static const char *base_kind(uint32_t n)
 {
-    uint32_t i, s;
-    for (i = 0; i < NBANK; i++) {
+    uint32_t i, j, s;
+    if (!bank_ready)
+        bank_resolve();
+    for (j = 0; j < NBANK; j++) {
+        i = bank_ord[j];
         if (!n--)
             return BANK_KIND[BANK[i].kind];
         for (s = 0; s < UP_SLOTS; s++)
@@ -1172,43 +1168,120 @@ UI_SMALL static const char *preset_kind(uint32_t n)
 }
 
 /* list index n into track t (2.6: MIDI Program Change, any track); 0 done, 1 no such sound */
+/* (Magitrac build) n = bank * 128 + program: the bank is the engine (its place in ENGINES), the program the sound's
+ * place in that engine's run of the PRESETS list (bank_epos), both from 0; the popup (say_prog) and Magitrac's column
+ * show them from 1. Bank PC_USER_BANK: the user presets, in slot order (unlike the PRESETS list, a saved copy doesn't
+ * sit next to its original, so saving one never moves a factory sound's number) */
 UI_SMALL static int preset_go_to(track_t *t, uint32_t n)
 {
-    uint32_t k, total, e;
+    uint32_t i, j, e = n / 128u, p = n % 128u;
     if (is_drum(t))
         return 1;
     if (!bank_ready)
         bank_resolve();
-    total = NBANK + up_count();
-    if (n >= total)
+    if (e == PC_USER_BANK)
+        return p < up_count() ? up_load_to(t, up_nth(p)) : 1;
+    if (e >= NENGINES || p >= bank_ecnt[e])
         return 1;
-    /* (Magitrac build) the factory sounds in their list order, then the user presets in slot order: unlike the
-     * PRESETS list, a saved copy doesn't sit next to its original, so saving one never moves a factory sound's number */
-    if (n < NBANK) {
-        e = BANK[n].e;
-        k = bank_pi[n] == 0xFF ? 0u : bank_pi[n];
-    } else {
-        e = NENGINES;
-        k = up_nth(n - NBANK);
+    for (j = 0; j < NBANK; j++) {
+        i = bank_ord[j];
+        if (BANK[i].e % NENGINES == e && bank_epos[i] == p)
+            break;
     }
-    if (e == NENGINES)
-        return up_load_to(t, k);
+    if (j == NBANK)
+        return 1;
     if (e != t->eng_req)
         set_engine_of(t, e);
-    apply_preset_to(t, k);
+    apply_preset_to(t, bank_pi[i] == 0xFF ? 0u : bank_pi[i]);
     ui.force = 1;
     return 0;
 }
-/* MIDI Program Change (2.6, after Felucca 1.5.1, PR #179 by @renebohne): seq.c queues it per track (the track its
- * channel plays, GLO > MIDI); here, in the main loop (a flash read, a sound loaded): a synth track takes the n-th sound
- * of the PRESETS list (0 the first factory sound, the user presets after the 153), the drum track kit n. A number past
- * the end does nothing (no wrap) */
+#if MG_LINK
+/* (Magitrac build) a synth track's sound as the number a Program Change selects there (preset_go_to): bank * 128 +
+ * program, the engine and the sound's place in its run; a user preset: PC_USER_BANK and its place among the saved
+ * ones; -1: none (the drum track, a sound not in the list) */
+UI_SMALL static int32_t pc_of_track(const track_t *t)
+{
+    uint32_t i;
+    if (is_drum(t))
+        return -1;
+    if (t->user)
+        return (int32_t)(PC_USER_BANK * 128u + up_rank(t->user - 1u));
+    if (!bank_ready)
+        bank_resolve();
+    for (i = 0; i < NBANK; i++)
+        if (BANK[i].e == t->eng_req && bank_pi[i] == t->preset)
+            return (int32_t)((BANK[i].e % NENGINES) * 128u + bank_epos[i]);
+    return -1;
+}
+
+/* (Magitrac build) a sound picked on the panel while the USB-C link is up: the server is told (link.c PATCH) and puts
+ * it into the song's column. Looked at 10 times a second; the first look after the link comes up only takes note, and
+ * a Program Change from the server (pc_poll) is noted as seen, so it never comes back.
+ * The tempo too, on every pass (link.c TEMPO: the song's BPM there): a BPM the MIDI clock didn't read is the panel's,
+ * clock or not. And the other way: ours follows the server's live tempo (the performer's), unless the clock drives it
+ * already or the panel moved it in the last second (no tug-of-war under a turning knob; after it, the server's word
+ * stands, its MIN / MAX limits and all). A turn is looked for before that, or the follow would undo it unseen */
+static int32_t pc_seen[4];
+static uint8_t pc_live;
+static int16_t bpm_seen;
+UI_SMALL static void pc_watch(void)
+{
+    static uint32_t t;
+    uint32_t i, sb;
+    int32_t n;
+    if (!LK_SHOWN) {
+        pc_live = 0;
+        return;
+    }
+    if (!pc_live) {
+        fm1_irq_off();
+        for (i = 0; i < 4u; i++)
+            lk_patch_want[i] = lk_patch_sent[i] = 0;
+        lk_bpm_want = lk_bpm_sent = 0;
+        fm1_irq_on();
+        bpm_seen = song.g[G_BPM];
+        bpm_panel_ms = fm1_ms - 1000u;
+    } else if (song.g[G_BPM] != bpm_seen) {
+        bpm_seen = song.g[G_BPM];
+        if (!mclk_on() || bpm_seen != mclk_bpm || fm1_ms - bpm_panel_ms < 1000u) {
+            lk_bpm_want = (uint16_t)bpm_seen;           /* the panel's (the clock writes none under a turning knob) */
+            bpm_panel_ms = fm1_ms;
+        }
+    } else if ((sb = lk_srv_bpm) != 0u && !mclk_on() && fm1_ms - bpm_panel_ms >= 1000u) {
+        int16_t v = (int16_t)clamp((int32_t)sb, GP[G_BPM].min, GP[G_BPM].max);
+        if (song.g[G_BPM] != v) {
+            song.g[G_BPM] = bpm_seen = v;
+            fm1_irq_off();
+            lk_bpm_want = lk_bpm_sent = (uint16_t)v;    /* the server has it */
+            fm1_irq_on();
+        }
+    }
+    if (pc_live && fm1_ms - t < 100u)
+        return;
+    t = fm1_ms;
+    for (i = 0; i < 4u && i < NPART; i++) {
+        uint32_t ch = (uint32_t)song.g[TRK_CH[i]];
+        n = pc_of_track(&trk[i]);
+        if (pc_live && n >= 0 && n != pc_seen[i] && ch >= 1u && ch <= 16u && midi_own(ch - 1u) == &trk[i])
+            lk_patch_want[i] = (uint16_t)(n + 1);       /* (a layer, its channel's second track: kept here, as a Program
+                                                         * Change only reaches the first) */
+        pc_seen[i] = n;
+    }
+    pc_live = 1;
+}
+#endif
+
+/* MIDI Program Change (2.6, after Felucca 1.5.1, PR #179 by @renebohne): seq.c queues it per track (the first track
+ * on its channel, set on TRACKS), with the bank a CC0 / CC32 selected; here, in the main loop (a flash read, a sound
+ * loaded): a synth track takes sound n = bank * 128 + program (preset_go_to: bank = engine), the drum track kit n.
+ * A number with no sound does nothing (no wrap) */
 UI_SMALL static void pc_poll(void)
 {
     uint32_t i;
     for (i = 0; i < NTRK; i++) {
         uint32_t r = pc_req[i], n;
-        char b[16];
+        char b[24];
         if (!r)
             continue;
         pc_req[i] = 0;
@@ -1222,9 +1295,18 @@ UI_SMALL static void pc_poll(void)
         } else if (preset_go_to(&trk[i], n)) {
             continue;
         }
-        str_cpy(b, "T1 PROG ", sizeof b);
+#if MG_LINK
+        if (i < 4u) {                                   /* the server's own: not a panel pick, and the server has it */
+            int32_t s = pc_of_track(&trk[i]);
+            pc_seen[i] = s;
+            fm1_irq_off();
+            lk_patch_want[i] = lk_patch_sent[i] = (uint16_t)(s + 1);
+            fm1_irq_on();
+        }
+#endif
+        str_cpy(b, "T1 ", sizeof b);                   /* (Magitrac build) "T2 1-ANALOG 12/25", as the popup */
         b[1] = (char)('1' + i);
-        fmt_int(b + 8, (int32_t)n);
+        prog_text(&trk[i], b + 3, sizeof b - 3u, ' ');
         ui_message(b);
         ui.force = 1;
     }
@@ -1258,14 +1340,82 @@ UI_SMALL static void mg_poll(void)
 #if FELUCCA_UART
     uint8_t b[MG_RX];
     uint32_t n = mg_rx_n, i;
+#if MG_LINK
+    pc_watch();
+#endif
     if (!n)
         return;
     for (i = 0; i < n && i < MG_RX; i++)
         b[i] = mg_rx[i];
     mg_rx_n = 0;
+#if MG_LINKTEST
+    if (i >= 2u && b[0] == 3u) {                /* F0 7D 4D 47 03 <seconds> F7: the USB-C link test (linktest.c) */
+        if (usb.config)
+            ui_message("LINK TEST: USB IN USE");   /* a computer has us (an install, the editor): never cut it off */
+        else
+            lt_begin(b[1]);
+        return;
+    }
+#endif
+#if MG_LINK
+    if (i >= 1u && b[0] == 4u) {                /* F0 7D 4D 47 04 F7: the server asks for the USB-C link (link.c) */
+        static uint8_t told;                    /* (asked every 4 s for a minute: say it once) */
+        if (lk_begin())
+            told = 0;
+        else if (!told) {
+            told = 1;
+            ui_message("LINK: USB IN USE");     /* a computer has us (an install, the editor): never cut it off */
+        }
+        return;
+    }
+#endif
     mg_apply(b, i);
 #endif
 }
+/* (Magitrac build) the selected track's sound, every time one is picked on the panel, in the message bar over the
+ * dials: "1-ANALOG" TAB "12/46", the engine (its place in ENGINES, from 1) and the sound's place in that engine's run
+ * of the PRESETS list (from 1) / the run's length; a saved copy: "USER" TAB "3/12" (its place among the saved ones).
+ * te_msg_bar draws the TAB as two rows, the first left, the second right (one line won't fit at that size) */
+UI_SMALL static void prog_text(const track_t *t, char *b, uint32_t size, char sep)   /* (say_prog, pc_poll) */
+{
+    uint32_t e = t->eng_req % NENGINES, i = NBANK;
+    char s[2] = {sep, 0};
+    if (is_drum(t)) {                                /* (pc_poll: a kit) */
+        str_cpy(b, "KIT", size);
+        str_cpy(b + str_len(b), s, size - str_len(b));
+        str_cpy(b + str_len(b), DRUM_KIT_NAMES[(uint32_t)t->p[P_E0] % DRUM_KITS], size - str_len(b));
+        return;
+    }
+    if (t->user) {
+        str_cpy(b, "20-USER", size);                 /* (bank 20, as Magitrac's column shows PC_USER_BANK) */
+        str_cpy(b + str_len(b), s, size - str_len(b));
+        fmt_int(b + str_len(b), (int32_t)up_rank(t->user - 1u) + 1);
+        str_cpy(b + str_len(b), "/", size - str_len(b));
+        fmt_int(b + str_len(b), (int32_t)up_count());
+        return;
+    }
+    if (!bank_ready)
+        bank_resolve();
+    for (i = 0; i < NBANK; i++)
+        if (BANK[i].e == t->eng_req && bank_pi[i] == t->preset)
+            break;
+    fmt_int(b, (int32_t)e + 1);
+    str_cpy(b + str_len(b), "-", size - str_len(b));
+    str_cpy(b + str_len(b), ENGINES[e]->name, size - str_len(b));
+    if (i < NBANK) {                                 /* (a sound not in the list: the engine only) */
+        str_cpy(b + str_len(b), s, size - str_len(b));
+        fmt_int(b + str_len(b), (int32_t)bank_epos[i] + 1);
+        str_cpy(b + str_len(b), "/", size - str_len(b));
+        fmt_int(b + str_len(b), (int32_t)bank_ecnt[e]);
+    }
+}
+UI_SMALL static void say_prog(void)
+{
+    char b[24];
+    prog_text(TSEL, b, sizeof b, '\t');
+    ui_message(b);
+}
+
 UI_SMALL static void preset_go(uint32_t n)                    /* load list index n into the selected track */
 {
     uint32_t k, e = preset_at(n, &k), b[FAV_N];
@@ -1274,11 +1424,13 @@ UI_SMALL static void preset_go(uint32_t n)                    /* load list index
     fav_at = (int8_t)(n < fav_list(b) ? (int32_t)n : -1);
     if (e == NENGINES) {
         up_load(k);
+        say_prog();
         return;
     }
     if (e != TSEL->eng_req)
         select_engine(e);
     apply_preset(k);
+    say_prog();                                      /* (after the preset: its number, not the engine's first) */
     ui.force = 1;
 }
 
