@@ -1628,6 +1628,7 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
         uint32_t *w = &sus_wait[trk_index(t) % NTRK][(note >> 5) & 3u], bit = 1u << (note & 31u);
         if (*w & bit) {
             *w &= ~bit;
+            DLOG(DL_RESTRIKE, trk_index(t), note, 0, 0);
             input_off_now(t, note);
         }
     }
@@ -2783,6 +2784,7 @@ static void sus_set(track_t *t, int on)
     if (is_drum(t))
         return;
     sus_on[ti] = (uint8_t)(on != 0);
+    DLOG(DL_PEDAL, ti, on != 0, 0, 0);
     if (on)
         return;
     for (n = 0; n < 128u; n++)
@@ -2841,7 +2843,7 @@ static uint32_t cc74_slot(const engine_t *e)      /* 0..7, or 8: none */
 }
 static void __attribute__((noinline)) midi_cc(track_t *t, uint32_t cc, uint32_t value)
 {
-    if(!is_drum(t) && t->eng_req==ENGI_PROPHET && cc==1u) {p5_mw[(uint32_t)(t-trk)%NPART]=(uint8_t)value;return;}
+    if(!is_drum(t) && (t->eng_req==ENGI_PROPHET || t->eng_req==ENGI_SQ80) && cc==1u) {p5_mw[(uint32_t)(t-trk)%NPART]=(uint8_t)value;return;}
 
     const param_desc_t *d = 0;
     int16_t *slot = 0;
@@ -3023,6 +3025,10 @@ static void clkout_block(uint32_t n)
 /* a note on / off from MIDI in, to track t (events_block: once for each track a shared channel has) */
 static void midi_note(track_t *t, uint32_t st, uint32_t d1, uint32_t d2)
 {
+    if (st == 0x90u && d2)
+        DLOG(DL_IN_ON, trk_index(t), d1, d2, t->engine);
+    else
+        DLOG(DL_IN_OFF, trk_index(t), d1, !is_drum(t) && sus_on[trk_index(t) % NTRK], t->engine);
     if (is_drum(t)) {
         if (st == 0x90u && d2)
             drum_input(midi_drum_lane(d1), vel_lvl(d2), 0, 1);
@@ -3045,6 +3051,48 @@ static void midi_note(track_t *t, uint32_t st, uint32_t d1, uint32_t d2)
         input_off(t, d1);
     }
 }
+#if MG_LINK
+/* (Magitrac build) KEYS (link.c type 15; REC lit): the server's keyboard, every channel's notes, CCs, bend and
+ * pressure, plays the selected track whatever the channels are set to. As a SEL channel (midi_sel_on, ch_sus, ch_bend)
+ * but of its own: a note's off goes to the track its on went to, the pedal and the wheel let go of the track they held
+ * when another is selected */
+static uint8_t keys_on[64];                           /* per note a nibble: track + 1, 0 = none */
+static uint8_t keys_sus, keys_bend;                   /* the track the pedal / the wheel holds, + 1 */
+static void keys_msg(uint32_t st, uint32_t d1, uint32_t d2)
+{
+    track_t *t = TSEL;
+    uint8_t *b = &keys_on[(d1 & 127u) >> 1];
+    uint32_t sh = 4u * (d1 & 1u), was;
+    if (st == 0x90u && d2) {
+        *b = (uint8_t)((*b & ~(15u << sh)) | ((song.sel + 1u) << sh));
+        midi_note(t, st, d1, d2);
+    } else if (st == 0x90u || st == 0x80u) {
+        was = (*b >> sh) & 15u;
+        *b = (uint8_t)(*b & ~(15u << sh));
+        midi_note(was ? &trk[(was - 1u) % NTRK] : t, st, d1, d2);
+    } else if (st == 0xB0u) {
+        if (d1 == 64u) {
+            was = keys_sus;
+            if (was && was - 1u != song.sel)
+                sus_set(&trk[(was - 1u) % NTRK], 0);   /* (the pedal's other track: let go there) */
+            keys_sus = (uint8_t)(d2 >= 64u ? song.sel + 1u : 0u);
+        }
+        midi_cc(t, d1, d2);
+    } else if (st == 0xE0u) {
+        if (is_drum(t))
+            return;
+        was = keys_bend;
+        if (was && was - 1u != song.sel)
+            trk[(was - 1u) % NTRK].bend = 0;            /* (the wheel's other track: back to its pitch) */
+        t->bend = (int16_t)((int32_t)(d1 | d2 << 7) - 8192);
+        keys_bend = (uint8_t)(song.sel + 1u);
+    } else if (st == 0xD0u) {
+        if (!is_drum(t) && song.sel < NPART && (t->eng_req == ENGI_PROPHET || t->eng_req == ENGI_SQ80))
+            p5_at[song.sel] = (uint8_t)d1;
+    }
+}
+#endif
+
 static void events_block(uint32_t n)
 {
     uint32_t i, pr, adv;
@@ -3167,6 +3215,9 @@ static void events_block(uint32_t n)
                                                        * wheels back to the middle too */
         memset(ch_bend, 0, sizeof ch_bend);
         memset(ch_sus, 0, sizeof ch_sus);
+#if MG_LINK
+        keys_sus = keys_bend = 0;
+#endif
         for (i = 0; i < NTRK; i++)
             trk[i].bend = 0;
     }
@@ -3219,6 +3270,12 @@ static void events_block(uint32_t n)
             mclk_event((pkt >> 8) & 0xFFu, ((pkt >> 4) & 15u) ? 2u : 1u);
             continue;
         }
+#if MG_LINK
+        if (((pkt >> 4) & 15u) == 2u) {               /* KEYS (cable 2, midi_uart.c um_keys) */
+            keys_msg(st, d1, d2);
+            continue;
+        }
+#endif
         if (st == 0x90u && d2)                        /* a note on, whatever plays it (USB, TRS, the link) */
             midi_note_ms[ch] = fm1_ms;
         if (st == 0xB0u && (d1 == 0u || d1 == 32u)) { /* bank select (Magitrac build): kept for the next Program Change */
@@ -3241,7 +3298,7 @@ static void events_block(uint32_t n)
             if(song.g[G_ROUTE]>=2 && ch==(uint32_t)song.g[G_ROUTE]-2u)m=1u<<song.sel;
             else if(!song.g[G_ROUTE] && (m=midi_owners(ch))==0 && (pt=midi_track(ch))!=0)m=1u<<trk_index(pt);
             for(k=0;k<NPART;k++)
-                if(((m>>k)&1u) && !is_drum(&trk[k]) && trk[k].eng_req==ENGI_PROPHET)p5_at[k]=(uint8_t)d1;
+                if(((m>>k)&1u) && !is_drum(&trk[k]) && (trk[k].eng_req==ENGI_PROPHET || trk[k].eng_req==ENGI_SQ80))p5_at[k]=(uint8_t)d1;
             continue;
         }
         if (song.g[G_ROUTE] >= 2) {                   /* 2.6: IN = CH n: that channel only, on the selected

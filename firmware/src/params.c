@@ -74,9 +74,9 @@ static const char *const N_ENGNAME[] = {"ANALOG", "DIGITAL", "PHASE", "LOFI", "S
 #if FELUCCA_SLICE
                                              "SLICE",
 #else
-    "-",
+    "STAB",
 #endif
-    "PROPHET", "CZ", "SID", "OBERVAVE", "-", "DRONE",
+    "PROPHET", "CZ", "SQ-80", "OBERVAVE", "-", "DRONE",   /* 15: SQ-80 (Magitrac build, SID's old slot) */
 };
 
 #define PD(l, f, mn, mx, df) {l, f, mn, mx, df, 0, 0}

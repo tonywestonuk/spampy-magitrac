@@ -1267,10 +1267,18 @@ static void texture_mix(int32_t *l, int32_t *r, uint32_t n)
 
 #endif /* MG_TEXTURE */
 
+#if MG_DLOG
+#define MXP_LAP(sum) do { mt1 = fm1_ticks(); sum += mt1 - mt0; mt0 = mt1; } while (0)   /* (the debug log's profile) */
+#else
+#define MXP_LAP(sum) do { } while (0)
+#endif
 static void mix_block(int32_t *out, uint32_t n)
 {
     uint32_t i, c1;
     int32_t m0, m1, *mix_l = acc[0].l, *mix_r = acc[0].r;
+#if MG_DLOG
+    uint32_t mt0 = fm1_ticks(), mt1, mu = 0, mf = 0;
+#endif
     for (i = 0; i < n; i++)
         acc[0].l[i] = acc[0].r[i] = acc[0].sc[i] = acc[0].sd[i] = acc[0].sr[i] = 0;
     {   /* REV / ECHO THROW (2.6): the sends glide to full and back over ~12 ms (17 blocks); set before the hand-off:
@@ -1288,7 +1296,13 @@ static void mix_block(int32_t *out, uint32_t n)
         if (!cpu1_run(cpu1_units_job, c1 | n << 8))
             c1 = 0;
     }
+    MXP_LAP(dp_pre);
     mix_units(U_ALL & ~c1, n, &acc[0], part_buf[0]);    /* this core's units, meanwhile */
+#if MG_DLOG
+    MXP_LAP(mu);
+    dp_units0 += mu;
+    dp_h_units += mu;
+#endif
     if (c1) {
         uint32_t w0 = cpu1_ticks();
         int late = cpu1_wait();
@@ -1314,11 +1328,17 @@ static void mix_block(int32_t *out, uint32_t n)
 #if MG_PUNCH
     punch_freeze_feed(acc[0].sr, mix_l, mix_r, n);     /* punch-in FREEZE: the whole dry mix into the held reverb */
 #endif
+    MXP_LAP(dp_wait1);
     fx_buses(acc[0].sc, acc[0].sd, acc[0].sr, wet_l, wet_r, n);
     for (i = 0; i < n; i++) {
         mix_l[i] += wet_l[i];
         mix_r[i] += wet_r[i];
     }
+#if MG_DLOG
+    MXP_LAP(mf);
+    dp_fx += mf;
+    dp_h_fxpost += mf;
+#endif
     dust_process(mix_l, mix_r, n);
 #if MG_PUNCH
     punch_process(mix_l, mix_r, n);
@@ -1364,4 +1384,9 @@ static void mix_block(int32_t *out, uint32_t n)
             }
         }
     }
+#if MG_DLOG
+    mt1 = fm1_ticks();
+    dp_post += mt1 - mt0;
+    dp_h_fxpost += mt1 - mt0;
+#endif
 }

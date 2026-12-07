@@ -558,6 +558,16 @@ UI_SMALL static void graph_browse(void)
         if (e == NENGINES) {                             /* user preset: "U07" and its name */
             up_slot_label(tag, k);
             up_name(k, nm);
+#if MG_SFONT
+        } else if (e == SF_ENG) {                        /* (Magitrac build) a soundfont on the server */
+            const char *sn = sf_name(k);
+            str_cpy(tag, "SF", sizeof tag);
+            str_cpy(nm, sn ? sn : "...", sizeof nm);
+#endif
+        } else if (e == SQ_ENG) {                        /* (Magitrac build) an SQ-80 program on the server */
+            const char *sn = sq_name(k);
+            str_cpy(tag, "SQ80", sizeof tag);
+            str_cpy(nm, sn ? sn : "...", sizeof nm);
         } else {                                         /* its kind: BASS, KEYS, PAD... */
             str_cpy(tag, preset_kind(n), sizeof tag);
             { const preset_t *pr = preset_data(e, k); str_cpy(nm, pr ? pr->name : "", sizeof nm); }
@@ -648,6 +658,10 @@ UI_SMALL static void trk_name_n(uint32_t c, char *b, unsigned n)   /* the track'
     const engine_t *e = ENGINES[t->eng_req % NENGINES];
     if (c == TRK_DRUM)
         str_cpy(b, "DRUM", n);
+#if MG_SFONT
+    else if (sf_track_name(t, b, n))
+        ;
+#endif
     else if (user_of(t) < UP_SLOTS)
         up_name(user_of(t), b);
     else if (e->npresets)
@@ -1053,6 +1067,10 @@ UI_SMALL static void draw_foot(void)
     pn[0] = 0;
     if (is_drum(t))
         str_cpy(pn, DRUM_KIT_NAMES[drum_kit()], sizeof pn);
+#if MG_SFONT
+    else if (sf_track_name(t, pn, sizeof pn))
+        ;
+#endif
     else if (user_of(t) < UP_SLOTS)
         up_name(user_of(t), pn);                       /* a user preset */
     else if (e->npresets)
@@ -1406,7 +1424,8 @@ static void draw_columns(void)
             draw_column(c, "", "", "", C_HI, -1, ICON_AUTO);
             continue;
         }
-        if (cur_page()->id[c] == G_INFO && cur_page()->scope == SC_GLOBAL && !usb.config) {   /* not connected: the
+        if (cur_page()->id[c] == G_INFO && cur_page()->scope == SC_GLOBAL && !usb.config && !LK_SHOWN) {   /* not connected
+                                                       * (the USB-C link up: the CPU, Magitrac build): the
                                                        * USB status instead of the CPU (2.4: MIDI is MIDI OUT, ROUT is IN) */
             str_cpy(val, !usb.up ? "OFF" : usb.config ? "MIDI" : usb.setups ? "ENUM" : usb.sof_seen ? "BUS" : "WAIT", 12);
             unit = "USB";
@@ -1514,6 +1533,11 @@ static void draw_card_screen(void)
         cv_text(x + 10, y + 27, &FONT_L, ui.big_v[i], C_WHITE);
         if (ui.big_u[i][0]) cv_text(x + 10, y + 61, &FONT_TINY, ui.big_u[i], card_edge ? card_edge : accents[i]);
     }
+#if MG_SFONT
+    if (sf_track_name(TSEL, name, sizeof name))
+        ;
+    else
+#endif
     if (user_of(TSEL) < UP_SLOTS)
         up_name(user_of(TSEL), name);
     else if (e->npresets)
@@ -2142,6 +2166,17 @@ UI_SMALL static void ui_draw(void)
     if (vis_shown_last) {                               /* back from it */
         vis_shown_last = 0;
         vis_on = 0;
+        lcd_fill(0, 0, 240, 240, C_BLACK);
+        ui.force = 1;
+    }
+    if (pb_shown()) {                                   /* (Magitrac build) the preset browser over HOME / TRACKS */
+        pb_draw();
+        ui_timers();
+        ui.force = 0;
+        return;
+    }
+    if (pb_was) {                                       /* back from it */
+        pb_was = 0;
         lcd_fill(0, 0, 240, 240, C_BLACK);
         ui.force = 1;
     }

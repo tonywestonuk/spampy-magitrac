@@ -223,10 +223,18 @@ UI_SMALL static void ui_leds(void)
     }
     led_put(nl, panel.btn[ui.layer != LY_PLAY ? LAYER_BTN[ui.layer] : cur_btn()],
             ly_lock == LY_PLAY || ((fm1_ms / 300u) & 1u) != 0u || (fm1_in.buttons & ly_bit[ly_lock % LY_COUNT]) != 0u);   /* locked: blinks */
+#if MG_SFONT
+    {   /* (Magitrac build) a soundfont track: SEL flashes (press me: the sounds in the file), lit on them (sfont.c) */
+        int st = sf_sel_state();
+        if (st)
+            led_put(nl, panel.btn[B_SCL], st == 2 || ((fm1_ms / 250u) & 1u) != 0u);
+    }
+#endif
     led_put(nl, panel.btn[B_PLAY], play_led() || (song.playing && !song.rec && ft_on) ||
                                       (ci_on && ci_u % BEAT_U < BEAT_U / 4u));   /* (the count-in's beats) */
     led_put(nl, panel.btn[B_REC], song.rec != 0u || ft_on || (rec_wait && ((fm1_ms / 125u) & 1u)) ||
-                                     (ui.hold_kind == 1u && ((fm1_ms / 60u) & 1u)));   /* blinks: armed; fast: clearing */
+                                     (ui.hold_kind == 1u && ((fm1_ms / 60u) & 1u)) ||   /* blinks: armed; fast: clearing */
+                                     LK_KEYS_LIT);                                      /* (Magitrac build) KEYS */
     if (ui.layer == LY_FX) {                       /* FX: OCT- / OCT+ lit while REV / ECHO THROW (2.6) */
         led_put(nl, panel.btn[B_OCTDN], ((thr_req | thr_ed) & 1u) != 0u);
         led_put(nl, panel.btn[B_OCTUP], ((thr_req | thr_ed) & 2u) != 0u);
@@ -1035,7 +1043,7 @@ UI_SMALL static void holds_input(uint32_t pressed, uint32_t now_ms)
     static uint32_t rec_t0, save_t0;
     uint32_t rb = 1u << panel.btn[B_REC], sb = 1u << panel.btn[B_SAVE];
     uint32_t rec_down = (fm1_in.buttons & rb) != 0u, save_down = (fm1_in.buttons & sb) != 0u;
-    if (!MG_SEQ) {                                        /* (Magitrac build: nothing to record, REC is free) */
+    if (!MG_SEQ) {                                        /* (Magitrac build: nothing to record; REC is KEYS: ui_input) */
         (void)prev_rec, (void)prev_wait, (void)eaten, (void)rec_on, (void)save_on, (void)rec_t0, (void)save_t0;
         (void)pressed, (void)now_ms, (void)rec_down, (void)save_down;
         return;
@@ -1147,6 +1155,20 @@ UI_SMALL static void ui_input(void)
 #endif
     insert_memory_sync(TSEL);
     reverb_memory_sync();
+#if MG_LINK
+    if ((pressed >> panel.btn[B_REC]) & 1u) {          /* (Magitrac build) REC, on every page: KEYS on / off, the
+                                                        * server's keyboard on the selected track (link.c); lit while
+                                                        * on. Only over the link */
+        pressed &= ~(1u << panel.btn[B_REC]);
+        if (lk_state != LK_UP) {
+            ui_message("KEYS: NO LINK");
+        } else {
+            lk_keys ^= 1u;
+            lk_alive_now = 1;
+            ui_message(lk_keys ? "KEYS FROM SERVER" : "KEYS OFF");
+        }
+    }
+#endif
     if ((combo_held&(1u<<panel.btn[B_HOME])) && (combo_held&(1u<<panel.btn[B_FX]))) { if(!scene_latched){home_eat=1;scene_pick=1;ui_message("SCENE: 4 LOW + 3 UP");}scene_latched=1;return; }
     scene_latched=0;
     if(scene_pick){int s=scene_key(notes);if(pressed&(1u<<panel.btn[B_HOME])){scene_pick=0;scene_restore();ui_message("SCENES OFF");return;}if(s>=0){scene_apply((uint32_t)s);return;}return;}
@@ -1202,6 +1224,18 @@ UI_SMALL static void ui_input(void)
     remote_poll();                                      /* (2.7) the buttons over MIDI */
     pc_poll();                                          /* MIDI Program Change: a sound (2.6, ui.c) */
     mg_poll();                                          /* (Magitrac build) the MIDI setup SysEx from the jack */
+#if MG_SFONT
+    sf_poll();                                          /* (Magitrac build) the soundfonts: names, a pick to load */
+#if MG_LINK
+    sq_poll();                                          /* (Magitrac build) the SQ-80: names, programs, waves */
+#endif
+    if (home == BT_TAP && !ui.menu && sf_home_tap())    /* (SEL lit: HOME leaves the sounds for the files) */
+        home = BT_NONE;
+#endif
+    if (home == BT_TAP && !ui.menu && pb_on) {          /* (Magitrac build) HOME: the preset browser closes */
+        pb_close();
+        home = BT_NONE;
+    }
     fm6_poll();                                         /* FM6: PTCH turned -> its patch */
     ml_poll();                                          /* MIDI LEARN: a CC came for the picked parameter (2.6) */
     page_fix();                                         /* (a page the track does not have: its neighbour, 2.6) */
@@ -1228,7 +1262,8 @@ UI_SMALL static void ui_input(void)
     }
     {   /* HOLD FX, then tap SEL: +3 dB on the selected sound only. */
         uint32_t fb = 1u << panel.btn[B_FX], sb = 1u << panel.btn[B_SCL];
-        loud_combo_down = (uint8_t)((fm1_in.buttons & (fb | sb)) == (fb | sb));
+        loud_combo_down = (uint8_t)(!MG_SFONT && (fm1_in.buttons & (fb | sb)) == (fb | sb));   /* (Magitrac build: SEL
+                                                         * only selects, no FX + SEL) */
         if (loud_combo_down && (pressed & sb))
             loudness_toggle(TSEL);
         if (loud_combo_down && (pressed & (1u << panel.btn[B_OCTDN]))) { loudness_adjust(-1); pressed &= ~(1u << panel.btn[B_OCTDN]); }
@@ -1321,6 +1356,12 @@ UI_SMALL static void ui_input(void)
                 song.octave += b == B_OCTDN ? (song.octave > -3 ? -1 : 0) : (song.octave < 3 ? 1 : 0);
             break;
         }
+#if MG_SFONT
+        case B_SCL:                                     /* (Magitrac build) SEL only selects: a soundfont's sounds, then
+                                                         * the one shown (sfont.c); nothing on any other track */
+            sf_sel_tap();
+            break;
+#endif
         case B_ENV:
             open_family(FAM_ENV);
             break;
@@ -1341,11 +1382,23 @@ UI_SMALL static void ui_input(void)
         uint32_t total, cur = preset_pos(&total);
         if (is_drum(TSEL))
             TDRUM->p[P_E0] = (int16_t)clamp(TDRUM->p[P_E0] + s, 0, DRUM_KITS - 1);
+#if MG_SFONT
+        else if (sf_sel_on())                           /* (Magitrac build) SEL lit: the sounds in the file */
+            sf_step_sound(s);
+#endif
         else if (total)
             preset_go((uint32_t)(((int32_t)cur + s % (int32_t)total + (int32_t)total) % (int32_t)total));
+        if (ui.home || cur_page()->scope == SC_TRK)
+            pb_open();                                  /* (Magitrac build) the preset browser, not the bar */
     }
-    if ((s = panel_enc(EN_ALGO)) != 0 && !ft_on && !vis_shown())     /* ALGORITHM: the selected track, except on the fixed oscilloscope */
-        track_select((uint32_t)clamp((int32_t)song.sel + (s > 0 ? 1 : -1), 0, NTRK - 1));
+    /* (Magitrac build, the owner's layout, 2026-12-06) ALGORITHM: the engine, on the same screens as PRESETS (its first
+     * sound; PRESETS then walks every sound, as ever); SELECT: the track (was ALGORITHM's) */
+    if ((s = panel_enc(EN_ALGO)) != 0 && !ft_on && !vis_shown() &&
+        (ui.home || cur_page()->graph == GR_BROWSE || cur_fam() == FAM_TRK)) {
+        preset_engine_step(s);
+        if (ui.home || cur_page()->scope == SC_TRK)
+            pb_open();
+    }
     if (vis_shown() && !rec_wait && !ft_on) {           /* the visualiser: SELECT its style; KNOB 1..4 (the TRACKS
                                                          * screen's, out of sight) do nothing */
         if ((s = panel_enc(EN_SELECT)) != 0)
@@ -1353,16 +1406,22 @@ UI_SMALL static void ui_input(void)
         for (k = 0; k < 4u; k++)
             panel_enc(EN_K1 + k);
     }
-    if ((s = panel_enc(EN_SELECT)) != 0 && (rec_wait || ft_on || !page_walk(s))) {   /* SELECT: the pages of the
-                                                     * family shown, else (and on the REC screen) the tempo */
-        song.g[G_BPM] = (int16_t)clamp(song.g[G_BPM] + accel(EN_SELECT, s, 200), GP[G_BPM].min, GP[G_BPM].max);
-        ui.bpm_t = 40;                              /* the header's BPM lights up; no message over the header */
+    if ((s = panel_enc(EN_SELECT)) != 0) {           /* SELECT: the track (a page's other pages: its button again;
+                                                     * on the REC screen, or a layer button held: the tempo) */
+        if (rec_wait || ft_on) {
+            song.g[G_BPM] = (int16_t)clamp(song.g[G_BPM] + accel(EN_SELECT, s, 200), GP[G_BPM].min, GP[G_BPM].max);
+            ui.bpm_t = 40;                          /* the header's BPM lights up; no message over the header */
+        } else {
+            pb_close();                                 /* (the browser was the old track's) */
+            track_select((uint32_t)clamp((int32_t)song.sel + (s > 0 ? 1 : -1), 0, NTRK - 1));
+        }
     }
     for (k = 0; k < 4u; k++) {
         const page_t *pg = cur_page();
         int16_t *hv;
         if ((s = panel_enc(EN_K1 + k)) == 0)
             continue;
+        pb_close();                                     /* (Magitrac build) a knob 1..4: the preset browser goes */
         if (ui.home || pg->scope == SC_STEP || (pg->scope == SC_TRK && k != 2u) || page_desc(pg, k, &hv) ||
             (pg->graph == GR_USER && k == 0u)) {     /* (not an empty column, nor "DRUM TRACK") */
             ui.hot_col = (uint8_t)k;

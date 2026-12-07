@@ -736,6 +736,208 @@ static void studio_tracks_draw(void)
         te_dials(TE_DIALS_Y, lab, val, ratio, song.sel, &footer);
     }
 }
+/* ------------------------------------------------------- PRESET BROWSER --- */
+/* (Magitrac build, the owner's design 2026-12-06) PRESETS or ALGORITHM turned on HOME / TRACKS shows a tree table in
+ * place of the message bar: 2 levels for a sound (its engine, or FAVOURITES / USER, on the top line; that run's sounds
+ * under it), 3 for a soundfont (SOUNDFONTS; its files under it; SEL lit: the file, indented, and its sounds under
+ * that), DRUM KITS and the kits on the drum track. The selected entry lit (a long name scrolls, as on TRACKS), the
+ * list scrolled to keep it in view. Gone after PB_IDLE_MS untouched, on SELECT, HOME, a knob 1..4 or another screen */
+#define PB_IDLE_MS 10000u
+#define PB_HEAD 32u                                    /* the top line (its name in the track names' arcade font) */
+#define PB_ROW 22u                                     /* a line under it (FONT_S: ink 3..17 from the pen, at y 1) */
+#define PB_W 235u                                      /* the lines' width; the scrollbar's 5 px to the right */
+#define PB_LX(level) (8 + ((int32_t)(level) - 1) * 12)  /* a level's tree line; its names PB_NX px right of it */
+#define PB_NX 14                                       /* (16 letters of FONT_S fit a third-level line: ELECTRIC PIANO 1) */
+#define PB_SEL_BG RGB(0, 101, 126)                     /* (TRACKS' selected row) */
+#define PB_SEL_BAR RGB(0, 220, 232)
+#define PB_SEL_TXT RGB(255, 255, 255)
+static int vis_shown(void);
+static uint8_t pb_on, pb_was;
+static uint32_t pb_ms;
+static void pb_open(void)
+{
+    if (!pb_on)
+        ui.force = 1;
+    pb_on = 1;
+    pb_ms = fm1_ms;
+}
+UI_SMALL static void pb_close(void)
+{
+    if (pb_on) {
+        pb_on = 0;
+        ui.msg_t = 0;                                  /* (the bar's words were the browser's) */
+    }
+}
+UI_SMALL static int pb_shown(void)
+{
+    if (pb_on && (fm1_ms - pb_ms >= PB_IDLE_MS || ui.menu || vis_shown() ||
+                  !(ui.home || cur_page()->scope == SC_TRK)))
+        pb_close();
+    return pb_on;
+}
+
+typedef struct {
+    char top[24], mid[24];                             /* the top line; a soundfont file's line under it ("": none) */
+    uint32_t base, count, cur, mode;                   /* mode: 0 the PRESETS list, 1 kits, 2 a file's sounds */
+} pb_view_t;
+UI_SMALL static void pb_view(pb_view_t *v)
+{
+    uint32_t st[RUN_MAX], total, cur, end, ns, j, g = 0;
+    uint8_t kind[RUN_MAX];
+    v->mid[0] = 0;
+    v->base = v->count = v->cur = v->mode = 0;
+    if (is_drum(TSEL)) {
+        str_cpy(v->top, "DRUM KITS", sizeof v->top);
+        v->count = DRUM_KITS;
+        v->cur = (uint32_t)TDRUM->p[P_E0] % DRUM_KITS;
+        v->mode = 1;
+        return;
+    }
+#if MG_SFONT
+    if (sf_tree(&v->base, &v->count, &v->cur, v->mid, sizeof v->mid)) {
+        str_cpy(v->top, "SOUNDFONTS", sizeof v->top);
+        v->mode = 2;
+        return;
+    }
+#endif
+    cur = preset_pos(&total);
+    ns = total ? preset_runs(st, kind, &end) : 0u;
+    if (!ns) {
+        str_cpy(v->top, "PRESETS", sizeof v->top);
+        return;
+    }
+    for (j = 0; j < ns; j++)
+        if (st[j] <= cur)
+            g = j;
+    str_cpy(v->top, run_title(kind[g]), sizeof v->top);
+    v->base = st[g];
+    v->count = (g + 1u < ns ? st[g + 1u] : end) - st[g];
+    v->cur = cur - st[g] < v->count ? cur - st[g] : 0u;
+}
+UI_SMALL static void pb_item(const pb_view_t *v, uint32_t i, char *nm, uint32_t size, int *user)
+{
+    *user = 0;
+    if (v->mode == 1)
+        str_cpy(nm, DRUM_KIT_NAMES[i % DRUM_KITS], size);
+#if MG_SFONT
+    else if (v->mode == 2)
+        sf_sound_name(v->base + i, nm, size);
+#endif
+    else
+        preset_name(v->base + i, nm, size, user);
+}
+/* a line of the tree at level (1, 2): its branch off the line above (the last: an elbow), the name; lit when sel (a
+ * name too long for it scrolls, as on TRACKS; unlit, it is cut at a whole letter). stub: lines hang under this one */
+UI_SMALL static void pb_line(uint32_t y, uint32_t level, const char *nm, int sel, int last, int user, uint16_t col,
+                             int stub, uint32_t key, uint32_t *cache)
+{
+    int32_t lx = PB_LX(level), nx = lx + PB_NX, room = (int32_t)PB_W - 2 - nx - (user ? 12 : 0), off = -1;
+    int32_t w = text_w(&FONT_S, nm);
+    char b[24];
+    uint32_t h;
+    if (sel && w > room)
+        off = nm_offset(key, w - room);
+    h = studio_hash(level * 7u + (uint32_t)sel * 31u + (uint32_t)last * 131u + (uint32_t)user * 997u +
+                    (uint32_t)(off + 1) * 7919u + col * 3u + (uint32_t)stub * 65537u, nm);
+    if (!ui.force && h == *cache)
+        return;
+    *cache = h;
+    cv_begin(PB_W, PB_ROW, C_BLACK);
+    if (sel)
+        cv_rect(nx - 4, 0, (int32_t)PB_W - (nx - 4), PB_ROW, PB_SEL_BG);
+    if (off >= 0) {                                    /* through its window */
+        cv_text(nx - off, 1, &FONT_S, nm, PB_SEL_TXT);
+        cv_rect(0, 0, nx - 4, PB_ROW, C_BLACK);
+        cv_rect(nx - 4, 0, 4, PB_ROW, PB_SEL_BG);
+        cv_rect(nx + room, 0, (int32_t)PB_W - (nx + room), PB_ROW, PB_SEL_BG);
+        w = room;
+    } else {
+        str_cpy(b, nm, sizeof b);
+        while (b[0] && text_w(&FONT_S, b) > room)
+            b[str_len(b) - 1u] = 0;
+        w = cv_text(nx, 1, &FONT_S, b, sel ? PB_SEL_TXT : col) - nx;
+    }
+    if (sel)
+        cv_rect(nx - 4, 0, 3, PB_ROW, PB_SEL_BAR);
+    cv_rect(lx, 0, 2, last ? (int32_t)PB_ROW / 2 + 1 : (int32_t)PB_ROW, TE_G2);   /* the branch */
+    cv_rect(lx, (int32_t)PB_ROW / 2 - 1, 10, 2, TE_G2);
+    if (stub)                                          /* (the next level's line starts under the name) */
+        cv_rect(PB_LX(level + 1u), 19, 2, 3, TE_G2);
+    if (user)                                          /* a saved copy: its red dot, as on TRACKS */
+        te_disc(nx + w + 6, 10, 3, RGB(255, 0, 0));
+    cv_blit(0, y);
+}
+UI_SMALL static void pb_draw(void)
+{
+    static uint32_t head, rows[11], bar;
+    pb_view_t v;
+    char nm[24];
+    uint32_t i, y0, nrows, first, lvl;
+    int user;
+    uint16_t tc = is_drum(TSEL) ? TE_DRUM : TE_COL[song.sel < 4u ? song.sel : 3u];
+    pb_was = 1;
+    pb_view(&v);
+    {                                                  /* the top line: the run */
+        uint32_t h = studio_hash(tc, v.top);
+        if (ui.force || h != head) {
+            head = h;
+            str_cpy(nm, v.top, sizeof nm);
+            while (nm[0] && te_audiowide_w(nm) > 230)
+                nm[str_len(nm) - 1u] = 0;
+            cv_begin(240, PB_HEAD, C_BLACK);
+            te_arcade_l(6, 5, nm, tc);
+            cv_rect(PB_LX(1), 27, 2, 5, TE_G2);         /* (the trunk, down to the first level) */
+            cv_blit(0, 0);
+        }
+    }
+    y0 = PB_HEAD;
+    lvl = 1;
+    if (v.mid[0]) {                                    /* SOUNDFONTS > the file > its sounds */
+        pb_line(y0, 1, v.mid, 0, 1, 0, C_WHITE, 1, 0, &rows[10]);
+        y0 += PB_ROW;
+        lvl = 2;
+    }
+    nrows = (240u - y0) / PB_ROW;
+    first = v.cur > 3u ? v.cur - 3u : 0u;
+    if (v.count <= nrows)
+        first = 0;
+    else if (first > v.count - nrows)
+        first = v.count - nrows;
+    for (i = 0; i < nrows; i++) {
+        uint32_t li = first + i, y = y0 + i * PB_ROW;
+        if (li >= v.count) {                           /* (past the run's end: black) */
+            if (ui.force || rows[i] != 1u) {
+                rows[i] = 1u;
+                cv_begin(PB_W, PB_ROW, C_BLACK);
+                cv_blit(0, y);
+            }
+            continue;
+        }
+        pb_item(&v, li, nm, sizeof nm, &user);
+        pb_line(y, lvl, nm, li == v.cur, li + 1u == v.count, user, TE_G4, 0, studio_hash(v.base * 131u + li + 1u, nm),
+                &rows[i]);
+    }
+    {                                                  /* the scrollbar: where the lines shown are in the run */
+        uint32_t hgt = 240u - y0, th = hgt, ty = 0, h;
+        if (v.count > nrows) {
+            th = hgt * nrows / v.count;
+            if (th < 10u)
+                th = 10u;
+            ty = (hgt - th) * first / (v.count - nrows);
+        }
+        h = (y0 * 7u + th) * 1009u + ty + 1u;
+        if (ui.force || h != bar) {
+            bar = h;
+            cv_begin(240u - PB_W, hgt, C_BLACK);
+            if (v.count > nrows) {
+                cv_rect(2, 0, 2, (int32_t)hgt, TE_G1);
+                cv_rect(1, (int32_t)ty, 4, (int32_t)th, TE_G3);
+            }
+            cv_blit(PB_W, y0);
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- DRUMS --- */
 static const char *const LV_NAME[4] = {"norm", "ghost", "soft", "hard"};
 UI_SMALL static uint32_t lvl_rank(uint32_t lvl);                 /* (below) ghost 0, soft 1, norm 2, hard 3 */
@@ -988,12 +1190,8 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
             return;
         }
     }
-    if ((s = panel_enc(EN_SELECT)) && (uint32_t)clamp((int32_t)drum_page + s, (int32_t)DP_FIRST, 2) != drum_page) {   /* SELECT: grid <-
-                                                                     * kit -> sound (2.7), its pages */
-        drum_page = (uint8_t)clamp((int32_t)drum_page + s, (int32_t)DP_FIRST, 2);
-        ui.msg_t = 0;
-        ui.force = 1;
-    }
+    panel_enc(EN_ALGO);                                 /* (Magitrac build: the engine knob; the drums have none. The
+                                                         * grid -> kit -> sound pages: EDIT / SEQ tapped) */
     if (drum_page == 2u && notes) {                    /* SOUND (2.7): the key played picks its sound (it is heard
                                                         * as the keys always play it) */
         for (k = 0; k < 32u; k++)
@@ -1002,7 +1200,7 @@ UI_SMALL static void drum_screen_input(uint32_t pressed, uint32_t home, uint32_t
                 ui.force = 1;
             }
     }
-    if ((s = panel_enc(EN_ALGO)) && !ft_on) {
+    if ((s = panel_enc(EN_SELECT)) && !ft_on) {         /* (Magitrac build) SELECT: the track (was ALGORITHM) */
         track_select((uint32_t)clamp((int32_t)song.sel + s, 0, 3));
         if (song.sel != TRK_DRUM) {
             go_home();

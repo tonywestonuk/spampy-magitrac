@@ -8,6 +8,9 @@
 #include <stdint.h>
 #define NVOICE 10                /* shared polyphony across four synth tracks */
 #define NPOLY 10
+#ifndef DLOG
+#define DLOG(ty, a, b, c, d) ((void)0)   /* (Magitrac build) the debug log, dlog.c (MG_DLOG): nothing without it */
+#endif
 #define NPART 4                  /* experiment: synth parts tracks 1..4 */
 #define NTRK 5                   /* + the drum track */
 #define TRK_DRUM 4
@@ -24,7 +27,7 @@ enum { V_POLY, V_MONO, V_LEGATO, V_UNISON };   /* P_VOICE */
 #define ENGI_WAVETABLE 17u
 #define ENGI_DRONE 18u
 #define ENGI_OBERVAVE 16u
-#define ENGI_SID 15u
+                                 /* 15: SID, removed in the Magitrac build (the slot stays reserved) */
 #define ENGI_PROPHET 13u
 #define ENGI_GRAIN 8u            /* GRAIN, PHYS, NOISE (SLOOP 2.5, appended after FM6: the stores keep the numbers) */
 #define ENGI_PHYS 10u

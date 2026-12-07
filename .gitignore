@@ -8,3 +8,6 @@ build/loader/
 build/gen_samples.cache
 tools/__pycache__/
 .venv/
+
+# (Magitrac build) the SQ-80 wave ROM and programs for the server SD card (tools/sq80/gen_sd.py): no licence, never commit
+build/sq80_sd/

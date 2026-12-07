@@ -15,12 +15,24 @@
  *   1 MIDI (server -> us): whole messages, each its status with bit 7 clear, then its data bytes; a SysEx is 70, its
  *     length, then the bytes between its F0 and F7. Running status never crosses a frame.
  *   2 ALIVE from us: the version (1), our state, then the channels only our synth tracks play (lk_mask, 16 bits in
- *     7-bit groups, low first): while we are UP the server sends those on the link only, not on DIN.
+ *     7-bit groups, low first): while we are UP the server sends those on the link only, not on DIN. Then flags: bit 0
+ *     KEYS (REC lit, ui_input.c): the server sends its keyboard as type 15 and plays nothing with it itself.
  *   3 ALIVE from the server: the version, its state.
  *   4 PATCH from us: a sound picked on our panel (ui.c pc_watch): the track's channel (0-15), then its Program Change
  *     number n as n / 128, n % 128 (the bank a CC32 selects, the program); the server puts it into the song's column.
  *   5 TEMPO from us: the tempo set on our panel (ui.c pc_watch), BPM in 2 7-bit groups; the song's BPM on the server.
  *   The server's ALIVE carries its live tempo after its state (BPM, 2 7-bit groups): ours follows it (pc_watch).
+ *   6 SFREQ from us, the soundfonts (sfont.c): an op, then 1 PREP n, id (5 groups) / 2 GET offset (3 groups),
+ *     length (2 groups) / 4 FILES f (2 groups) / 5 NAMES n (2 groups), how many (up to 4).
+ *   10 SFFILES (server): status (0 ok, 1 still listing: ask again, 2 none), f, the files, the sounds (2 groups each),
+ *     then from file f, as many as fit: its first sound, its sounds (2 groups each), its name (up to 16), 0.
+ *   11 SFNAMES (server): n, the sounds (2 groups each), how many, then each: its id (5 groups), its name (up to 20),
+ *     0 (n's file's only).  8 SFSTAT: status (0 ready, 1 converting, 2 failed, 3 no such preset now), n,
+ *     the image's length (3 groups).  9 SFDATA: offset (3 groups), then the image's bytes from there, packed 7 to 8
+ *     (a byte of top bits, then the 7 bytes' low 7 bits), up to 96 bytes a frame.
+ *   12 SQREQ from us, 13 SQINFO and 14 SQDATA (server): the SQ-80's names, programs and wave ROM (sq80_link.c).
+ *   15 KEYS (server): one channel message from its MIDI in, as a type 1 message, for the selected track whatever its
+ *     channel (seq.c keys_msg). A note's off follows its on, there and here, after KEYS goes off too.
  * Each end takes only the other's types: until the server drives D+ it is only pulled up, and our own frames on D-
  * (the same twisted pair) can come back on it whole; taken as the server's, they would mute the jack for nothing.
  * The other end: magitrac_server_s3/fm1_link.cpp. */
@@ -38,12 +50,40 @@ static volatile uint8_t lk_ring[LK_RING] __attribute__((aligned(16)));
 static volatile uint8_t lk_tx[16] __attribute__((aligned(16)));
 static volatile uint8_t lk_state;
 static uint32_t lk_rd, lk_t0, lk_rx_ms, lk_tx_ms;
-static uint8_t lk_buf[64], lk_n, lk_in, lk_tx_busy;
+static uint8_t lk_buf[128], lk_n, lk_in, lk_tx_busy;   /* (the largest frame: SFDATA, 117 bytes) */
 static uint32_t lk_good, lk_bad, lk_echo;             /* the server's frames: checked, broken; our own ALIVEs back */
 static volatile uint16_t lk_patch_want[4];            /* per synth track: a picked sound's number + 1 (ui.c pc_watch) */
 static volatile uint16_t lk_patch_sent[4];            /* the last one lk_poll sent */
 static volatile uint16_t lk_bpm_want, lk_bpm_sent;     /* a tempo set on the panel (pc_watch); the last one sent */
 static volatile uint16_t lk_srv_bpm;                   /* the server's live tempo (its ALIVE), 0 = not heard yet */
+static volatile uint8_t lk_keys;                       /* KEYS (REC): the server's keyboard plays the selected track */
+static volatile uint8_t lk_alive_now;                  /* KEYS changed: an ALIVE at once */
+#ifndef MG_SFONT
+#define MG_SFONT 1                                    /* the server's SoundFonts on the PRESETS knob (sfont.c) */
+#endif
+#if MG_SFONT
+static volatile uint8_t lk_sf_req[11], lk_sf_n;       /* a soundfont request (sfont.c, main loop) for lk_poll to send */
+static void sf_rx(uint32_t type, const uint8_t *p, uint32_t n);   /* (ISR) the server's soundfont frames (sfont.c) */
+static uint32_t sf_total(void);                       /* the soundfont files at the PRESETS list's end (0: none now) */
+static int sf_pos(const track_t *t, uint32_t *f);     /* the track's file among them (browsing, or loaded) */
+static void sf_pick(uint32_t f);                      /* the PRESETS knob landed on file f (the selected track) */
+static void sf_cancel(void);                          /* the knob moved off them */
+static const char *sf_name(uint32_t f);               /* file f's name (0: asked for) */
+static int sf_slot_of(const track_t *t, uint32_t *k); /* the track plays a soundfont slot */
+static int sf_track_name(const track_t *t, char *b, uint32_t size);
+static int sf_sel_state(void);                        /* SEL's light: 0 not a soundfont track, 1 flashing, 2 lit */
+static int sf_sel_tap(void);                          /* SEL tapped on a soundfont track: sounds, then load (1) */
+static int sf_home_tap(void);                         /* HOME while SEL is lit: back to the files (1) */
+static int sf_sel_on(void);                           /* the PRESETS knob steps the sounds in the file */
+static void sf_step_sound(int32_t s);                 /* ...by s */
+static int sf_tree(uint32_t *base, uint32_t *count, uint32_t *cur, char *fname, uint32_t size);   /* the browser */
+static void sf_sound_name(uint32_t n, char *b, uint32_t size);
+static void pb_open(void);                            /* the preset browser (ui_studio.c) */
+static void sf_poll(void);
+#define SF_ENG (NENGINES + 1u)                        /* (base_at) a soundfont entry */
+#endif
+static volatile uint8_t lk_sq_req[8], lk_sq_n;        /* an SQ-80 request (sq80_link.c, main loop) for lk_poll to send */
+static void sq_rx(uint32_t type, const uint8_t *p, uint32_t n);   /* (ISR) the server's SQ-80 frames (sq80_link.c) */
 
 static uint32_t lk_crc(const uint8_t *p, uint32_t n)
 {
@@ -73,7 +113,7 @@ static uint32_t lk_mask(void)
     return m;
 }
 
-static void lk_send(const uint8_t *f, uint32_t n)      /* (TIMER5 ISR, TX free) one frame: type + payload, n <= 6 */
+static void lk_send(const uint8_t *f, uint32_t n)      /* (TIMER5 ISR, TX free) one frame: type + payload, n <= 11 */
 {
     uint32_t c = lk_crc(f, n), i;
     lk_tx[0] = 0xF0u;
@@ -111,8 +151,8 @@ static void lk_frame(uint32_t now)
         lk_bad++;
         return;
     }
-    if (lk_buf[0] == 2u || lk_buf[0] == 4u || lk_buf[0] == 5u) {
-        lk_echo++;                                    /* ours (ALIVE, PATCH, TEMPO) coming back: not the server */
+    if (lk_buf[0] == 2u || lk_buf[0] == 4u || lk_buf[0] == 5u || lk_buf[0] == 6u || lk_buf[0] == 12u) {
+        lk_echo++;                                    /* ours (ALIVE, PATCH, TEMPO, SFREQ, SQREQ) coming back: not the server */
         return;
     }
     lk_good++;
@@ -123,6 +163,20 @@ static void lk_frame(uint32_t now)
     }
     if (lk_buf[0] == 3u && n >= 5u)
         lk_srv_bpm = (uint16_t)(lk_buf[3] | lk_buf[4] << 7);
+#if MG_SFONT
+    if (lk_buf[0] >= 8u && lk_buf[0] <= 11u)
+        sf_rx(lk_buf[0], lk_buf + 1, n - 1u);
+#endif
+    if (lk_buf[0] == 13u || lk_buf[0] == 14u) {
+        sq_rx(lk_buf[0], lk_buf + 1, n - 1u);
+        return;
+    }
+    if (lk_buf[0] == 15u && n >= 3u) {                /* KEYS: for the selected track */
+        s = lk_buf[1] | 0x80u;
+        if (s < 0xF0u)
+            um_keys(s, lk_buf[2], um_len(s) == 2u && n >= 4u ? lk_buf[3] : 0u);
+        return;
+    }
     if (lk_buf[0] != 1u)
         return;                                       /* the server's ALIVE (and types to come): heard */
     for (i = 1; i < n;) {
@@ -217,16 +271,38 @@ static void lk_poll(void)                             /* TIMER5 ISR, every tick 
             }
         }
     }
-    if (now - lk_tx_ms >= LK_ALIVE_MS) {
-        uint8_t f[6];
+#if MG_SFONT
+    if (lk_state == LK_UP && lk_sf_n) {               /* then a soundfont request */
+        uint8_t f[11];
+        uint32_t i, k = lk_sf_n;
+        for (i = 0; i < k && i < sizeof f; i++)
+            f[i] = lk_sf_req[i];
+        lk_sf_n = 0;
+        lk_send(f, i);
+        return;
+    }
+#endif
+    if (lk_state == LK_UP && lk_sq_n) {               /* then an SQ-80 request */
+        uint8_t f[8];
+        uint32_t i, k = lk_sq_n;
+        for (i = 0; i < k && i < sizeof f; i++)
+            f[i] = lk_sq_req[i];
+        lk_sq_n = 0;
+        lk_send(f, i);
+        return;
+    }
+    if (lk_alive_now || now - lk_tx_ms >= LK_ALIVE_MS) {
+        uint8_t f[7];
         uint32_t m = lk_mask();
+        lk_alive_now = 0;
         f[0] = 2u;
         f[1] = LK_VERSION;
         f[2] = lk_state;
         f[3] = (uint8_t)(m & 0x7Fu);
         f[4] = (uint8_t)((m >> 7) & 0x7Fu);
         f[5] = (uint8_t)(m >> 14);
-        lk_send(f, 6u);
+        f[6] = (uint8_t)(lk_keys ? 1u : 0u);
+        lk_send(f, 7u);
         lk_tx_ms = now;
     }
 }
@@ -257,6 +333,8 @@ static uint32_t lk_begin(void)                        /* main loop (mg_poll): th
     return 1;
 }
 #define LK_SHOWN (lk_state == LK_UP)
+#define LK_KEYS_LIT (lk_keys && lk_state == LK_UP)    /* REC's light: KEYS on and the link up */
 #else
 #define LK_SHOWN 0
+#define LK_KEYS_LIT 0
 #endif /* MG_LINK */

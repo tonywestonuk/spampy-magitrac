@@ -37,6 +37,10 @@ UI_SMALL static void layers_init(void)
     uint32_t l;
     for (l = LY_FX; l < LY_COUNT; l++)
         ly_bit[l] = 1u << panel.btn[LAYER_BTN[l]];
+#if MG_SFONT
+    ly_bit[LY_SCALE] = 0;                               /* (Magitrac build, the owner's call 2026-12-06) SEL only selects
+                                                         * (sfont.c): no key layer (ISR too), no SAVE + SEL delete */
+#endif
     dyn_bit[0] = 1u << panel.btn[B_OCTDN];
     dyn_bit[1] = 1u << panel.btn[B_OCTUP];
     ft_btn_mask = 1u << panel.btn[B_REC];

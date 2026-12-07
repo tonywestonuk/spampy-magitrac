@@ -1232,6 +1232,12 @@ UI_SMALL static void ed_service(void)
             return;
         }
 #endif
+#ifdef DLOG_IO
+        if (k >= 2u && f[0] == 2u && f[1] == 4u) {         /* the debug log (dlog_io.c, tools/fm1_dlog.py) */
+            dl_sysex(k >= 3u ? f[2] : 0u);
+            return;
+        }
+#endif
         if (k && f[0] == 2u) {                             /* battery query: the raw reading back, to calibrate batt_pct */
             uint8_t r[8] = {0xF0, 0x7D, 0x4D, 0x47, 0x02, (uint8_t)(song.batt_raw & 127),
                             (uint8_t)((song.batt_raw >> 7) & 127), 0xF7};

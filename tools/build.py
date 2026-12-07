@@ -192,10 +192,13 @@ def build_app():
            ("cc", "-c", FW / "hal" / "fm1_vec.S", "-o", OUT / "fm1_vec.o"),
            ("cc", "-c", FW / "hal" / "fm1_isr.S", "-o", OUT / "fm1_isr.o"),
            ("cc", "-c", FW / "hal" / "fm1_cpu1.S", "-o", OUT / "fm1_cpu1.o"),
-           ("cc", *flags, "-c", FW / "src" / "felucca.c", "-o", OUT / "felucca.o"))
+           ("cc", *flags, "-DSQ80_UNIT=1", "-c", FW / "src" / "felucca.c", "-o", OUT / "felucca.o"),
+           # (Magitrac build) the SQ-80's engine, its own unit at -O2 (firmware/src/sq80/sq80_all.c)
+           ("cc", *[("-O2" if f == "-Os" else f) for f in flags], "-c", FW / "src" / "sq80" / "sq80_all.c",
+            "-o", OUT / "sq80.o"))
     elf = OUT / "felucca.elf"
     tc("pi32v2/bin/ld", "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
-       OUT / "fm1_cpu1.o", OUT / "felucca.o", "-o", elf)
+       OUT / "fm1_cpu1.o", OUT / "felucca.o", OUT / "sq80.o", "-o", elf)
     for sect in ("text.bin", "data.bin", "ramtext.bin", "c1text.bin"):
         (OUT / sect).unlink(missing_ok=True)
     *_, syms, dis, rt = tc_all(("common/bin/objcopy", "-O", "binary", "-j", ".text", elf, OUT / "text.bin"),

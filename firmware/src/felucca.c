@@ -23,6 +23,8 @@
 #endif
 #ifndef MG_LINK
 #define MG_LINK 1                /* the USB-C link to the Magitrac server (link.c): its MIDI at 4 Mbaud, asked by SysEx 04 */
+#define MG_DLOG 1                /* a debug log of the voices, CPU and link, copied to flash when the link goes (dlog.c,
+                                  * tools/fm1_dlog.py) */
 #define MG_BATTLOG 1             /* the battery's last 2 minutes in RAM, read over USB (ui_studio.c, tools/fm1_batt.py log) */
 #endif
 #ifndef MG_SEQ
@@ -46,6 +48,9 @@
 #include "libc.c"
 #include "lcd.c"
 #include "gfx.c"
+#if MG_DLOG
+#include "dlog.c"            /* (before core.h: DLOG) */
+#endif
 #include "core.h"
 #include "cpu1.h"           /* the second core's job API (defined in cpu1.c; the host tests have their own) */
 #include "engines.c"
@@ -97,6 +102,7 @@
 #include "arranger.c"
 #include "seq.c"
 #include "link.c"             /* (Magitrac build) the USB-C link, MG_LINK (after seq.c: panic_req) */
+#include "sq80_link.c"        /* (Magitrac build) the SQ-80's data from the server (eng_sq80.c plays it) */
 #include "audio.c"
 #include "cpu1.c"           /* the second core: boot, self-test, state (ABOUT, console) */
 #include "panel.c"
@@ -165,6 +171,10 @@ static int st_prog(uint32_t off, const void *src, uint32_t n)
 }
 #define ST_XIP_PTR(off) fm1_xip_ptr(off)   /* sloop-lab: storage.c st_xip, an object read where it is (fm1_xip.h) */
 #include "storage.c"
+#if MG_DLOG && FELUCCA_OTA
+#define DLOG_IO 1
+#include "dlog_io.c"         /* (Magitrac build) the debug log: its poll, flash copy and SysEx */
+#endif
 #endif
 #include "upreset.c"          /* user presets (read in the XIP window; the host test keeps a RAM mirror) */
 #include "project.c"
@@ -231,6 +241,9 @@ static void ota_commit(const uint8_t *parm)
 #endif
 #if FELUCCA_OTA
 #include "editor.c"          /* web editor SysEx (needs the OTA SysEx plumbing) */
+#endif
+#if MG_SFONT && FELUCCA_FLASH
+#include "sfont.c"           /* (Magitrac build) the server's SoundFonts into the SAMPLE user slots */
 #endif
 #if FELUCCA_CDC
 #include "console.c"

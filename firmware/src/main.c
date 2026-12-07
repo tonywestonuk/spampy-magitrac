@@ -106,6 +106,12 @@ void fm1_timer5_irq(void)
         return;
     }
 #endif
+#if MG_DLOG
+    {   /* the debug log: what the link and the jack play here goes in the interrupts' ring (nested in the render the
+         * timer writes nothing, above) */
+        uint8_t dlc = dl_ctx;
+        dl_ctx = 1;
+#endif
 #if MG_LINK
     lk_poll();                                  /* (Magitrac build) the USB-C link: returns at once while off */
 #endif
@@ -116,6 +122,10 @@ void fm1_timer5_irq(void)
         uart_midi_poll();
 #endif
     owed = 0;
+#if MG_DLOG
+        dl_ctx = dlc;
+    }
+#endif
 }
 extern void isr_timer5(void);
 
@@ -176,6 +186,7 @@ UI_SMALL static void felucca_init(void)
     for (i = 0; i < G_COUNT; i++)
         song.g[i] = GP[i].def;
     fm6_init();                               /* every part's FM6 patch: the init voice */
+    sq_reset();                               /* (Magitrac build) no SQ-80 program loaded (eng_sq80.c) */
     for (i = 0; i < NTRK; i++) {
         track_t *t = &trk[i];
         track_defaults(t);
@@ -335,6 +346,9 @@ UI_SMALL static void fm1_main(void)
                 fm1_enter_uboot();
             }
         }
+#ifdef DLOG_IO
+        dlog_poll();                                    /* (Magitrac build) the debug log's look at the voices */
+#endif
 #if FELUCCA_OTA
         ed_service();                                   /* web editor SysEx */
         ota_service();                                  /* M-UPGRADE handshake */

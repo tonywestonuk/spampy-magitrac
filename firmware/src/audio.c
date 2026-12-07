@@ -83,6 +83,10 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 {
     uint8_t p;
     uint32_t t0;
+#if MG_DLOG
+    uint8_t dlc = dl_ctx;
+    dl_ctx = 1;                                 /* (the debug log: the interrupts' ring) */
+#endif
     felucca_dbg.in_audio = 1;                   /* first: TIMER5 nests from here on (main.c) */
     p = fm1_audio_pending();
     t0 = fm1_ticks();
@@ -111,6 +115,25 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
             uint32_t all = fm1_ticks() - t0;
             us = (all - t5_nested_ticks) / FM1_TICKS_PER_US;
             shed_over = (uint8_t)(shed_over << 1 | (all / FM1_TICKS_PER_US * 100u > (HALF_FRAMES * 1000000u / FS) * 85u));
+#if MG_DLOG
+            {   /* the debug log: this half's load as the shed sees it, % of its time */
+                uint32_t pc = all / FM1_TICKS_PER_US * 100u / (HALF_FRAMES * 1000000u / FS);
+                pc = pc > 255u ? 255u : pc;
+                dl_pct_prev = dl_pct_last;
+                dl_pct_last = (uint8_t)pc;
+                if (pc >= dp_m_all) {                   /* the second's worst half so far: what it spent where (profile) */
+                    uint32_t h = (HALF_FRAMES * 1000000u / FS) * FM1_TICKS_PER_US / 100u, x;   /* 1% of a half */
+                    x = dp_h_sq / h, dp_m_sq = (uint8_t)(x > 255u ? 255u : x);
+                    x = dp_h_units / h, dp_m_units = (uint8_t)(x > 255u ? 255u : x);
+                    x = dp_h_fxpost / h, dp_m_fxpost = (uint8_t)(x > 255u ? 255u : x);
+                    x = pc, dp_m_all = (uint8_t)x;
+                }
+                if (pc > dl_half_max)
+                    dl_half_max = (uint8_t)pc;
+                dp_h_sq = dp_h_units = dp_h_fxpost = 0;
+                dp_halves++;
+            }
+#endif
         }
         if (us > audio_max_us)
             audio_max_us = us;
@@ -126,6 +149,9 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         felucca_dbg.cpu_q8 = song.cpu_q8;
     }
     felucca_dbg.in_audio = 0;
+#if MG_DLOG
+    dl_ctx = dlc;
+#endif
 }
 extern void isr_alnk0(void);
 

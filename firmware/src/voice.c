@@ -157,15 +157,18 @@ static uint32_t shed_count;
 
 static void shed_voice(void)
 {
-    uint32_t p, i;
+    uint32_t p, i, bpv = 0;
     voice_t *best = 0;
     for (p = 0; p < NPART; p++)
         for (i = 0; i < NVOICE; i++) {
             voice_t *v = &trk[p].v[i];
-            if (v->active && !v->gate && v->stage != 4u && (!best || v->env < best->env))
+            if (v->active && !v->gate && v->stage != 4u && (!best || v->env < best->env)) {
                 best = v;
+                bpv = p << 4 | i;
+            }
         }
     if (best) {
+        DLOG(DL_SHED, bpv, best->note, dl_pct_prev, dl_pct_last);
         voice_kill(best);
         shed_count++;
         return;
@@ -176,11 +179,14 @@ static void shed_voice(void)
         for (i = 0; i < NVOICE; i++) {
             voice_t *v = &trk[p].v[i];
             if (v->active && v->gate && v->stage != 4u &&
-                ((mode == V_POLY && i != low) || (mode != V_POLY && i > 0u)) && (!best || v->age < best->age))
+                ((mode == V_POLY && i != low) || (mode != V_POLY && i > 0u)) && (!best || v->age < best->age)) {
                 best = v;
+                bpv = p << 4 | i;
+            }
         }
     }
     if (best) {
+        DLOG(DL_SHED, bpv, best->note, dl_pct_prev, dl_pct_last);
         voice_kill(best);
         shed_count++;
     }
@@ -223,11 +229,17 @@ static voice_t *voice_alloc(track_t *t, uint32_t note)
     if (nfree && voice_budget_full(t)) {
         track_t *vp = 0;
         uint32_t k = voice_victim(t, 0, &vp);
-        if (k < np && vp == t)
+        if (k < np && vp == t) {
+            DLOG(DL_STEAL, (uint32_t)(t - trk) << 4 | k, t->v[k].note, note, 1);
             return &t->v[k];                            /* our own: restart it in place (no click) */
-        if (k < NVOICE) voice_kill(&vp->v[k]);
+        }
+        if (k < NVOICE) {
+            DLOG(DL_STEAL, (uint32_t)(vp - trk) << 4 | k, vp->v[k].note, (uint32_t)(t - trk), 2);
+            voice_kill(&vp->v[k]);
+        }
         while(voice_budget_full(t)) {
             k=voice_victim(t,0,&vp);if(k==NVOICE)return 0;
+            DLOG(DL_STEAL, (uint32_t)(vp - trk) << 4 | k, vp->v[k].note, (uint32_t)(t - trk), 2);
             voice_kill(&vp->v[k]);
         }
     }
@@ -264,6 +276,7 @@ static voice_t *voice_alloc(track_t *t, uint32_t note)
         for (i = 0; i < np; i++)                         /* oldest held, not the bass */
             if (i != low && (best == np || t->v[i].age < t->v[best].age))
                 best = i;
+    DLOG(DL_STEAL, (uint32_t)(t - trk) << 4 | (best == np ? 0 : best), t->v[best == np ? 0 : best].note, note, 3);
     return &t->v[best == np ? 0 : best];
 }
 
@@ -317,7 +330,6 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
         v->env_out = 0;
     }                                                   /* sounding: the attack starts from the current level */
     if(e==&ENG_CZ)cz_voice_was[(uint32_t)(t-trk)%NPART]=(uint8_t)sounding;
-    if(e==&ENG_SID)sid_voice_was[(uint32_t)(t-trk)%NPART]=(uint8_t)sounding;
     if(e==&ENG_PROPHET)p5_voice_was[(uint32_t)(t-trk)%NPART]=(uint8_t)sounding;
     e->note_on(t, v);
     if (sounding && !eng_sampled(e)) {                 /* retrigger / steal: keep phases and filter states */
@@ -374,6 +386,8 @@ static void mono_play(track_t *t, uint32_t note, uint32_t vel, int retrig, int g
                 v->vel = (uint8_t)vel;
             glide_set(t, v, glide);
             if(t->engine==ENGI_PROPHET)p5_legato(t,v);
+            if (t->engine == ENGI_SQ80)
+                sq_legato(t, v);                        /* (SQ-80: a legato key, eng_sq80.c) */
         }
     }
     t->mono_note = (uint8_t)note;

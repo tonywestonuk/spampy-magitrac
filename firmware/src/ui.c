@@ -574,6 +574,37 @@ UI_SMALL static void set_engine_of(track_t *t, uint32_t ei)
 }
 
 UI_SMALL static void apply_preset(uint32_t pi) { apply_preset_to(TSEL, pi); }
+
+/* (Magitrac build) SQ-80 program k into track t, as a preset is: the rest of the sound to its defaults, what sounds fades
+ * out. The program itself comes from the server (sq80_link.c); MONO / POLY follow it once its record is in */
+UI_SMALL static void sq_apply(track_t *t, uint32_t k)
+{
+    static const uint8_t FX_DEF[4] = {0, 24, 28, 36};
+    uint32_t i, p = trk_index(t);
+    int kbd_hold;
+    if (is_drum(t) || p >= NPART)
+        return;
+    if (t->eng_req != ENGI_SQ80)
+        set_engine_of(t, ENGI_SQ80);
+    fm1_irq_off();
+    kbd_hold = !t->p[P_AMODE] && t->p[P_AHOLD];
+    arp_keep_req &= (uint8_t)~(1u << p);
+    sound_change(t);
+    panic_req |= (uint8_t)(1u << p);
+    t->user = 0;
+    for (i = 0; i < P_E0; i++)
+        if (!param_kept(i) && !(kbd_hold && i == P_AHOLD))
+            t->p[i] = TP[i].def;
+    for (i = 0; i < 4u; i++)
+        t->p[P_DIST + i] = FX_DEF[i];
+    t->env_ovr_on = 0;
+    t->env_dest_on = 0;
+    t->p[P_E0] = (int16_t)k;
+    sq_mode_due[p] = 1;                              /* (MONO / POLY: the program's, when its record is in) */
+    fm1_irq_on();
+    if (t == TSEL)
+        sync_reload = 1;
+}
 UI_SMALL static void set_engine(uint32_t ei) { set_engine_of(TSEL, ei); }
 
 UI_SMALL static void track_defaults(track_t *t)
@@ -733,8 +764,6 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_PAD, ENGI_CZ, "STRINGS 2"},
     {BK_PAD, ENGI_CZ, "SYN STRINGS"},
     {BK_PAD, ENGI_CZ, "FAT ENSEMBLE"},
-    {BK_PAD, ENGI_SID, "PWM PAD"},
-    {BK_PAD, ENGI_SID, "SID STRINGS"},
     {BK_LEAD, ENGI_OBERVAVE, "UNISON LD"},
     {BK_PAD, ENGI_OBERVAVE, "PWM STRING"},
     {BK_PAD, ENGI_OBERVAVE, "SWEEP PAD"},
@@ -758,6 +787,9 @@ static const struct { uint8_t kind, e; const char *name; } BANK[] = {
     {BK_PAD, ENGI_DRONE, "ABYSS CHOIR"},
     {BK_PAD, ENGI_DRONE, "VIOLET CLOUD"},
     {BK_PAD, ENGI_DRONE, "ECLIPSE"},
+    {BK_STAB, ENGI_STAB, "HOUSE STAB"},     /* (Magitrac build) STAB, eng_stab.c */
+    {BK_STAB, ENGI_STAB, "DIRTY STAB"},
+    {BK_ORGAN, ENGI_STAB, "DUSTY ORGAN"},
 #if 0 /* Removed experimental r1038 browser entries. */
     {BK_BASS, 0, "MIAMI BASS"}, {BK_BASS, 0, "NIGHT DRIVE"}, {BK_BASS, 0, "VICE SUB"},
     {BK_LEAD, 0, "NEON PULSE"}, {BK_LEAD, 0, "LASER LEAD"}, {BK_LEAD, 0, "SKYLINE LEAD"}, {BK_LEAD, 0, "CRYSTAL LEAD"},
@@ -797,6 +829,7 @@ static uint8_t bank_ready;
  * bank_ecnt: the run's length (say_prog: "1-ANALOG" "12/46"). Program Change numbers keep BANK's own order */
 _Static_assert(NBANK <= 256u, "bank_ord holds a BANK index in a byte");
 #define PC_USER_BANK NENGINES                        /* (Program Change) the user presets' bank: Magitrac's BANK 20 */
+#define PC_SQ80_HI (NENGINES + 1u)                   /* (Magitrac build) SQ-80 programs 128 on: Magitrac's BANK 21 */
 _Static_assert(UP_SLOTS <= 128u, "a user preset's place is a program number");
 static uint8_t bank_ord[NBANK], bank_epos[NBANK], bank_ecnt[NENGINES];
 UI_SMALL static uint32_t bank_key(uint32_t i)                 /* engine, its preset's place, then BANK order */
@@ -904,6 +937,21 @@ UI_SMALL static uint32_t base_pos(uint32_t *total)            /* list index of t
     uint32_t i, cur = 0;
     if (!bank_ready)
         bank_resolve();
+    *total = NBANK + up_count();
+#if MG_SFONT
+    if (sf_pos(TSEL, &i)) {                          /* (Magitrac build) the soundfonts, after the user presets */
+        cur = *total + sq_total() + i;               /* (and the SQ-80's) */
+        *total += sq_total() + sf_total();
+        return cur;
+    }
+    *total += sf_total();
+#endif
+    if (!TSEL->user && TSEL->eng_req == ENGI_SQ80 && sq_total()) {   /* (Magitrac build) the SQ-80 run, before them */
+        cur = NBANK + up_count() + (uint32_t)clamp(TSEL->p[P_E0], 0, (int32_t)sq_total() - 1);
+        *total += sq_total();
+        return cur;
+    }
+    *total += sq_total();
     if (user_of(TSEL) < UP_SLOTS)
         cur = base_user_pos(user_of(TSEL));
     else
@@ -912,7 +960,6 @@ UI_SMALL static uint32_t base_pos(uint32_t *total)            /* list index of t
                 cur = base_factory_pos(i);
                 break;
             }
-    *total = NBANK + up_count();
     return cur;
 }
 
@@ -939,12 +986,29 @@ UI_SMALL static uint32_t base_at(uint32_t n, uint32_t *k)
             *k = s;
             return NENGINES;
         }
+    if (n < sq_total()) {                            /* (Magitrac build) the SQ-80's programs (eng_sq80.c) */
+        *k = n;
+        return SQ_ENG;
+    }
+    n -= sq_total();
+#if MG_SFONT
+    if (n < sf_total()) {
+        *k = n;
+        return SF_ENG;
+    }
+#endif
     *k = 0;
     return NENGINES;
 }
 UI_SMALL static const char *base_kind(uint32_t n)
 {
     uint32_t i, j, s;
+#if MG_SFONT
+    if (base_at(n, &i) == SF_ENG)
+        return "SF";
+#endif
+    if (base_at(n, &i) == SQ_ENG)
+        return "SQ80";
     if (!bank_ready)
         bank_resolve();
     for (j = 0; j < NBANK; j++) {
@@ -992,6 +1056,10 @@ UI_SMALL static uint32_t fav_key(void)                        /* the selected tr
         bank_resolve();
     if (user_of(TSEL) < UP_SLOTS)
         return FAV_USER | user_of(TSEL);
+#if MG_SFONT
+    if (sf_slot_of(TSEL, &i))
+        return FAV_NONE;                             /* (a soundfont: not a favourite) */
+#endif
     for (i = 0; i < NBANK; i++)
         if (BANK[i].e == TSEL->eng_req && bank_pi[i] == TSEL->preset)
             return i;
@@ -1181,6 +1249,14 @@ UI_SMALL static int preset_go_to(track_t *t, uint32_t n)
         bank_resolve();
     if (e == PC_USER_BANK)
         return p < up_count() ? up_load_to(t, up_nth(p)) : 1;
+    if (e == ENGI_SQ80 || e == PC_SQ80_HI) {         /* (Magitrac build) an SQ-80 program: 0..127, then 128.. */
+        p += e == PC_SQ80_HI ? 128u : 0u;
+        if (p >= SQ_MAXP || (sq_nprog && p >= sq_nprog))
+            return 1;
+        sq_apply(t, p);
+        ui.force = 1;
+        return 0;
+    }
     if (e >= NENGINES || p >= bank_ecnt[e])
         return 1;
     for (j = 0; j < NBANK; j++) {
@@ -1205,8 +1281,15 @@ UI_SMALL static int32_t pc_of_track(const track_t *t)
     uint32_t i;
     if (is_drum(t))
         return -1;
+#if MG_SFONT
+    if (sf_slot_of(t, &i))
+        return -1;                                   /* (a soundfont: a panel pick only, no number for the song) */
+#endif
     if (t->user)
         return (int32_t)(PC_USER_BANK * 128u + up_rank(t->user - 1u));
+    if (t->eng_req == ENGI_SQ80)                     /* SQ-80 program k: bank 15, past 127 PC_SQ80_HI */
+        return t->p[P_E0] < 128 ? (int32_t)(ENGI_SQ80 * 128u) + t->p[P_E0]
+                                : (int32_t)(PC_SQ80_HI * 128u) + t->p[P_E0] - 128;
     if (!bank_ready)
         bank_resolve();
     for (i = 0; i < NBANK; i++)
@@ -1386,12 +1469,30 @@ UI_SMALL static void prog_text(const track_t *t, char *b, uint32_t size, char se
         str_cpy(b + str_len(b), DRUM_KIT_NAMES[(uint32_t)t->p[P_E0] % DRUM_KITS], size - str_len(b));
         return;
     }
+#if MG_SFONT
+    if (sf_track_name(t, b, size > 15u ? 15u : size)) {   /* "STRINGS" TAB "SF" */
+        str_cpy(b + str_len(b), s, size - str_len(b));
+        str_cpy(b + str_len(b), "SF", size - str_len(b));
+        return;
+    }
+#endif
     if (t->user) {
         str_cpy(b, "20-USER", size);                 /* (bank 20, as Magitrac's column shows PC_USER_BANK) */
         str_cpy(b + str_len(b), s, size - str_len(b));
         fmt_int(b + str_len(b), (int32_t)up_rank(t->user - 1u) + 1);
         str_cpy(b + str_len(b), "/", size - str_len(b));
         fmt_int(b + str_len(b), (int32_t)up_count());
+        return;
+    }
+    if (e == ENGI_SQ80) {                            /* "16-SQ-80" TAB "12/168" (the program, from 1) */
+        fmt_int(b, (int32_t)e + 1);
+        str_cpy(b + str_len(b), "-SQ-80", size - str_len(b));
+        str_cpy(b + str_len(b), s, size - str_len(b));
+        fmt_int(b + str_len(b), (int32_t)t->p[P_E0] + 1);
+        if (sq_total()) {
+            str_cpy(b + str_len(b), "/", size - str_len(b));
+            fmt_int(b + str_len(b), (int32_t)sq_total());
+        }
         return;
     }
     if (!bank_ready)
@@ -1416,12 +1517,131 @@ UI_SMALL static void say_prog(void)
     ui_message(b);
 }
 
+UI_SMALL static void preset_go(uint32_t n);
+/* (Magitrac build) the PRESETS list's runs: the favourites, each engine (with the user presets saved from its sounds,
+ * which sit among them), the other user presets, the soundfonts (sfont.c: one entry a file). st: each run's first
+ * list index, kind: what it is (RUN_FAV, an engine, RUN_USER, RUN_SF); returns how many; *end: the list's length.
+ * (Walks the list as base_at does.) */
+#define RUN_FAV 0xFFu
+#define RUN_USER NENGINES
+#define RUN_SF (NENGINES + 1u)
+#define RUN_SQ (NENGINES + 2u)
+#define RUN_MAX (NENGINES + 5u)
+UI_SMALL static uint32_t preset_runs(uint32_t *st, uint8_t *kind, uint32_t *end)
+{
+    uint32_t ns = 0, b[FAV_N], nf = fav_list(b), n = nf, j, i, sl, last = 0xFFFFu, other = 0;
+    if (!bank_ready)
+        bank_resolve();
+    if (nf) {
+        st[ns] = 0;
+        kind[ns++] = RUN_FAV;
+    }
+    for (j = 0; j < NBANK; j++) {
+        i = bank_ord[j];
+        if (BANK[i].e % NENGINES != last && ns < RUN_MAX - 3u) {
+            last = BANK[i].e % NENGINES;
+            st[ns] = n;
+            kind[ns++] = (uint8_t)last;
+        }
+        n++;
+        for (sl = 0; sl < UP_SLOTS; sl++)
+            if (up_matches_bank(sl, i))
+                n++;
+    }
+    for (sl = 0; sl < UP_SLOTS; sl++)
+        if (up_used(sl) && !up_matches_any_bank(sl))
+            other++;
+    if (other) {
+        st[ns] = n;
+        kind[ns++] = RUN_USER;
+    }
+    n += other;
+    if (sq_total()) {                                /* (the SQ-80's programs) */
+        st[ns] = n;
+        kind[ns++] = RUN_SQ;
+        n += sq_total();
+    }
+#if MG_SFONT
+    if (sf_total()) {
+        st[ns] = n;
+        kind[ns++] = RUN_SF;
+        n += sf_total();
+    }
+#endif
+    *end = n;
+    return ns;
+}
+UI_SMALL static const char *run_title(uint32_t kind)
+{
+    return kind == RUN_FAV ? "FAVOURITES" : kind == RUN_USER ? "USER" : kind == RUN_SF ? "SOUNDFONTS"
+         : kind == RUN_SQ ? "SQ-80" : ENGINES[kind % NENGINES]->name;
+}
+/* list index n's name (the soundfonts: the file's; 0 not known yet: "..."), *user: a user preset */
+UI_SMALL static void preset_name(uint32_t n, char *nm, uint32_t size, int *user)
+{
+    uint32_t k, e = preset_at(n, &k), i;
+    *user = 0;
+    if (e == NENGINES) {
+        char b[13];
+        up_name(k, b);
+        str_cpy(nm, b, size);
+        *user = 1;
+        return;
+    }
+#if MG_SFONT
+    if (e == SF_ENG) {
+        const char *s = sf_name(k);
+        str_cpy(nm, s ? s : "...", size);
+        return;
+    }
+#endif
+    if (e == SQ_ENG) {
+        const char *s = sq_name(k);
+        str_cpy(nm, s ? s : "...", size);
+        return;
+    }
+    for (i = 0; i < NBANK; i++)
+        if (BANK[i].e == e && bank_pi[i] == k) {
+            str_cpy(nm, BANK[i].name, size);
+            return;
+        }
+    {
+        const preset_t *pr = preset_data(e, k);
+        str_cpy(nm, pr ? pr->name : "", size);
+    }
+}
+/* ALGORITHM: s runs on from the selected track's, to that run's first sound. Wraps, as PRESETS does */
+UI_SMALL static void preset_engine_step(int32_t s)
+{
+    uint32_t st[RUN_MAX], total, cur = preset_pos(&total), end, ns, j, g = 0;
+    uint8_t kind[RUN_MAX];
+    if (is_drum(TSEL) || !total || !(ns = preset_runs(st, kind, &end)))
+        return;
+    for (j = 0; j < ns; j++)
+        if (st[j] <= cur)
+            g = j;
+    preset_go(st[(uint32_t)(((int32_t)g + s % (int32_t)ns + (int32_t)ns) % (int32_t)ns)]);
+}
+
 UI_SMALL static void preset_go(uint32_t n)                    /* load list index n into the selected track */
 {
     uint32_t k, e = preset_at(n, &k), b[FAV_N];
     if (is_drum(TSEL))
         return;                                      /* one GM kit: nothing to browse */
     fav_at = (int8_t)(n < fav_list(b) ? (int32_t)n : -1);
+#if MG_SFONT
+    if (e == SF_ENG) {                               /* named now, loaded once the knob rests (sfont.c) */
+        sf_pick(k);
+        return;
+    }
+    sf_cancel();
+#endif
+    if (e == SQ_ENG) {                               /* (an SQ-80 program: loaded from the server, sq80_link.c) */
+        sq_apply(TSEL, k);
+        say_prog();
+        ui.force = 1;
+        return;
+    }
     if (e == NENGINES) {
         up_load(k);
         say_prog();

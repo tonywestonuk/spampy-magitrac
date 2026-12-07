@@ -87,6 +87,21 @@ static void um_channel(uint32_t st, uint32_t d1, uint32_t d2)
     }
 }
 
+/* (Magitrac build) KEYS (link.c type 15): a channel message for the selected track, whatever its channel. Cable 2
+ * marks it (USB's are cable 0, the jack's clock cable 1): seq.c keys_msg */
+static void um_keys(uint32_t st, uint32_t d1, uint32_t d2)
+{
+    uint32_t pkt = 0x20u | (st >> 4) | st << 8 | d1 << 16 | d2 << 24;
+    if (mi_w - mi_r < MQ) {
+        midi_in_q[mi_w % MQ] = pkt;
+        RING_PUBLISH();
+        mi_w++;
+        um.msgs++;
+    } else {
+        um.drops++;
+    }
+}
+
 /* (Magitrac build) while the USB-C link is up (link.c) the same MIDI comes that way first: the jack's is parsed
  * (running status carries on when the link goes) but not delivered */
 static volatile uint8_t um_mute;
